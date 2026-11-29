@@ -60,8 +60,8 @@ code is recompiled from its own bytes rather than patched at runtime:
 | `Somari` | Somari | `Somari.nes` |
 | `Sonic1` | Sonic The Hedgehog | `Sonic The Hedgehog (Unl) [!].nes` |
 | `Hummer` | The Hummer (Chaosu Hanma) | `Chaosu Hanma - The Hummer (Asia) (En) (Pirate).nes` |
-| `SuperSonic5` | Super Sonic 5 | `Super Sonic 5 (1997) (Unl) [!].nes` |
-| `Sonic3DBlast6` | Sonic 3D Blast 6 | `Sonic 3D Blast 6 (Unl).nes` |
+| `SuperSonic5` | Super Sonic 5 — unverified, see below | `Super Sonic 5 (1997) (Unl) [!].nes` |
+| `Sonic3DBlast6` | Sonic 3D Blast 6 — unverified, see below | `Sonic 3D Blast 6 (Unl).nes` |
 
 Every variant shares the game integration, widescreen compositor and window;
 only the generated native code, the window title and the saves directory
@@ -70,6 +70,8 @@ differ.
 The last two dumps name the 卡聖 MMC3-clone board in their iNES header (mapper
 121 and 187) instead of the MMC3 their payload programs. `tools/prepare_rom.py`
 writes a re-headered copy into the build tree; your image is never modified.
+Those two images do not boot from the re-headered copy yet — see
+**The two 卡聖 A9711 images** under Verification.
 
 **Quality of life**
 
@@ -157,9 +159,25 @@ Measured on the Windows x64 Release build in this workspace:
   `fit`, `16:9` and `32:9`.
 
 Not verified here: interactive play with a real keyboard/gamepad and window,
-a full playthrough of every zone, and the two clone-board dumps (Super Sonic 5,
-Sonic 3D Blast 6), which currently stall during boot on the recompiled MMC3
-profile. Treat those two variants as unverified.
+and a full playthrough of every zone.
+
+### The two 卡聖 A9711 images
+
+`Super Sonic 5` and `Sonic 3D Blast 6` carry the 卡聖 (Kǎshèng) A9711 board in
+their iNES headers (mappers 121 and 187). That board is an MMC3 clone with a
+protection window at `$5000-$5FFF`, so `tools/prepare_rom.py` re-headers them to
+MMC3 and the build succeeds. Both stall during boot: the CPU ends up executing
+non-code in the bank the MMC3 layout gives it (verified from `--hash-out`: PC
+`$B620` with PRG bank 0 mapped there, and that offset is data, not a routine).
+Rebuilding with the A9711 protection array served at `$5000-$5FFF` made no
+difference — the image never reads that window before it diverges — and the
+framework's TriCNES reference build can't boot the re-headered image either, so
+the dump's PRG layout does not match plain MMC3 rather than the port
+translating it wrong. Supporting these two dumps needs the A9711's own bank
+wiring, which this repository does not implement.
+
+If you own them, `The Hummer` and `Sonic The Hedgehog` are the same engine and
+build from the same sources as `Somari`.
 
 ## Layout
 

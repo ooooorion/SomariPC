@@ -85,6 +85,7 @@ set(SOMARI_SOURCES
     src/somari_wide.c
 )
 
+
 # Native code is generated per image: a reskin's changed banks compile from
 # its own bytes. seeds/<variant>_seeds.txt holds the instruction starts a
 # scripted route observed running on the interpreter (see tools/collect_seeds).
@@ -114,4 +115,13 @@ endif()
 
 if(MSVC)
     target_compile_options(SomariRecomp PRIVATE /W3 /utf-8 /wd4102)
+endif()
+
+# Reference build for diagnosing a variant: TriCNES's machine with the same
+# host and the same --hash-out/--trace-out files, but no generated code.
+option(SOMARI_BUILD_ORACLE "Build the TriCNES reference executable (diagnostics)" OFF)
+if(SOMARI_BUILD_ORACLE)
+    set(NESRECOMP_CYC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/nesrecomp/runner/cyc")
+    nesrecomp_cyc_add_oracle(SomariOracle)
+    target_compile_definitions(SomariOracle PRIVATE SOMARI_VARIANT_NAME="${SOMARI_VARIANT}")
 endif()
