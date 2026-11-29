@@ -1,0 +1,28 @@
+# Build trees and generated code
+build/
+out/
+generated/
+
+# Owner ROMs and derived images: never committed
+ROMs/*.nes
+*.nes
+!ROMs/.gitkeep
+
+# Player state: saves, config, screenshots, logs
+saves/
+config.ini
+diagnostics/
+*.sav
+*.srm
+*.cycstate
+*.state
+*.png
+*.wav
+*.log
+
+# Editor / OS noise
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

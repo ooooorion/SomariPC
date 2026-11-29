@@ -1,0 +1,9 @@
+# NESRecomp game configuration for Somari (Hummer Team, mapper 4 / MMC3).
+# Generated code is produced from the ROM named at configure time; nothing in
+# this file is ROM data.
+
+[game]
+name = "Somari"
+output_prefix = "somari"
+cycle_accurate = true
+console = "nes"

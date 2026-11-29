@@ -1,0 +1,184 @@
+# SomariPC
+
+Static recompilation of **Somari** and its Hummer Team re-skins for native
+Windows x64, built with the [NESRecomp](https://github.com/mstan/nesrecomp)
+framework.
+
+The 6502 program in the cartridge is translated to C at build time and compiled
+to native code; NESRecomp supplies the cycle-accurate CPU, PPU, APU, MMC3
+mapper, controller and save systems around it. There is no emulator core in the
+executable and no interpreter fast path for covered code — the game logic is
+native C.
+
+**This repository ships no game data.** You build it from a cartridge image you
+own.
+
+| | |
+| --- | --- |
+| Engine | NESRecomp (pinned submodule) |
+| CPU backend | cycle-accurate (default), 100% native on the measured route |
+| Board | MMC3 (mapper 4) |
+| Region | NTSC |
+| Window | SDL2 + recomp-ui launcher and in-game menu |
+
+## Features
+
+**Recompilation**
+
+- Cycle-accurate 6502 → C translation, so instruction timing, mapper IRQ
+  behaviour and PPU/APU interaction match the console.
+- Generated bank views for every PRG bank the game runs, with the interpreter
+  retained only as the fallback for code a route has not yet exercised
+  (`--miss-log` → `seeds/<variant>_seeds.txt`).
+- The NESRecomp cycle host: persistent `.sav` cartridge storage, save states,
+  rewind, turbo, the debug console, the launcher and the runtime menu.
+
+**Widescreen**
+
+- `fit`, `16:9`, `21:9`, `32:9` and `stock` picture modes, switchable live from
+  the runtime menu (`Aspect`) or from the command line (`--widescreen 21:9`).
+- The wide margins are painted from the cartridge's own nametables with the
+  scroll, pattern table and mask the PPU actually rendered that line with
+  (`src/somari_wide.c`). Sprites, sprite-zero timing and HUD updates stay the
+  hardware pass; the compositor only widens the scenery.
+- Somari scrolls its window inside a single 1 KiB nametable, so the compositor
+  calibrates which of the two tables is the horizontal neighbour by scoring
+  both arrangements against the frame the PPU drew. When neither reproduces the
+  picture (title screens, fixed cutscenes) the frame is presented as the
+  authentic 4:3 picture instead of stretched or repeated.
+- Columns the game has not streamed yet are filled with the sky colour sampled
+  from the frame, not with black bars.
+
+**Re-skins**
+
+Hummer Team re-released the Somari engine several times. Each re-skin is a
+separate build from the same sources (`-DSOMARI_VARIANT=<id>`), so its changed
+code is recompiled from its own bytes rather than patched at runtime:
+
+| `-DSOMARI_VARIANT` | Title | ROM file in `ROMs/` |
+| --- | --- | --- |
+| `Somari` | Somari | `Somari.nes` |
+| `Sonic1` | Sonic The Hedgehog | `Sonic The Hedgehog (Unl) [!].nes` |
+| `Hummer` | The Hummer (Chaosu Hanma) | `Chaosu Hanma - The Hummer (Asia) (En) (Pirate).nes` |
+| `SuperSonic5` | Super Sonic 5 | `Super Sonic 5 (1997) (Unl) [!].nes` |
+| `Sonic3DBlast6` | Sonic 3D Blast 6 | `Sonic 3D Blast 6 (Unl).nes` |
+
+Every variant shares the game integration, widescreen compositor and window;
+only the generated native code, the window title and the saves directory
+differ.
+
+The last two dumps name the 卡聖 MMC3-clone board in their iNES header (mapper
+121 and 187) instead of the MMC3 their payload programs. `tools/prepare_rom.py`
+writes a re-headered copy into the build tree; your image is never modified.
+
+**Quality of life**
+
+- recomp-ui launcher: ROM picker, controller binding editor, graphics and audio
+  settings, mods screen, all persisted in `config.ini`.
+- Runtime menu (`Escape`) with save/load state, rewind, aspect, fullscreen,
+  filtering, volume and reset.
+- Turbo (`Tab`), 12 save-state slots, rewind, screenshots, `--pause-unfocused`
+  for several builds side by side.
+- Mesen-format HD texture packs (`MODS HD_PACKS`), QA cheats and the TCP debug
+  console from the framework.
+
+## Building
+
+Prerequisites: Windows x64, Visual Studio 2022 with the C++ workload, CMake
+3.20+, Python 3.11+ and Git. NESRecomp and recomp-ui come from the pinned
+submodules; zlib is built by the setup script.
+
+```powershell
+git clone --recurse-submodules <this repo>
+cd SomariPC
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup.ps1
+
+# one build per variant you own
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 -Variant Somari
+```
+
+Or configure CMake directly:
+
+```powershell
+cmake -S . -B build/Somari -G "Visual Studio 17 2022" -A x64 `
+      -DCMAKE_PREFIX_PATH="$PWD/build/deps/install" `
+      -DSOMARI_VARIANT=Somari
+cmake --build build/Somari --config Release --parallel
+```
+
+Drop the image into `ROMs/` (the variant table above shows the expected names)
+or pass `-DNESRECOMP_ROM="C:/path/game.nes"`. The built program is
+`build/<Variant>/Release/SomariRecomp.exe`.
+
+### Regenerating native coverage
+
+The seed file lists the instruction starts a scripted route observed running on
+the interpreter. Extend it after adding to the route:
+
+```powershell
+build\Somari\Release\SomariRecomp.exe ROMs\Somari.nes --headless --frames 9000 `
+    --input tools\routes\long.txt --miss-log build\miss.txt
+copy build\miss.txt seeds\Somari_seeds.txt
+```
+
+Re-running CMake regenerates the bank views from the new seed file.
+
+## Controls
+
+| NES | Keyboard |
+| --- | --- |
+| D-pad | Arrow keys |
+| A | `Z` |
+| B | `X` |
+| Start | `Enter` |
+| Select | `\` |
+
+Gamepads work alongside the keyboard; the launcher's **Controls** screen
+rebinds both and writes `config.ini`.
+
+| Key | Action |
+| --- | --- |
+| `Tab` (hold) | Turbo |
+| `Escape` | Runtime menu |
+| `F1`–`F12` | Load state slot |
+| `Shift+F1`–`F12` | Save state slot |
+| `Alt+Enter` | Fullscreen |
+
+## Verification
+
+Measured on the Windows x64 Release build in this workspace:
+
+- Somari boots to the title screen, enters Green Hill Zone and plays: 3000
+  frames of a scripted route ran with **0 interpreted instructions** (100%
+  native), 31.9 s versus 50.2 s for the same route with `--interp-only`.
+- Sonic The Hedgehog and The Hummer variants reach gameplay with NMI/IRQ
+  running (30.7% and 41.4% native before their own seed routes are collected).
+- Widescreen presentation checked from headless `--present-out` captures at
+  `fit`, `16:9` and `32:9`.
+
+Not verified here: interactive play with a real keyboard/gamepad and window,
+a full playthrough of every zone, and the two clone-board dumps (Super Sonic 5,
+Sonic 3D Blast 6), which currently stall during boot on the recompiled MMC3
+profile. Treat those two variants as unverified.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `CMakeLists.txt` | variant selection, ROM preparation, NESRecomp integration |
+| `game.toml` | NESRecomp game configuration (no ROM data) |
+| `src/somari_host.c` | host extras: aspect modes, settings, options |
+| `src/somari_wide.c` | widescreen nametable compositor |
+| `seeds/` | per-variant native coverage seeds |
+| `tools/` | setup, build, ROM preparation |
+| `nesrecomp/`, `recomp-ui/` | pinned engine and launcher submodules |
+
+## Credits and licences
+
+- [NESRecomp](https://github.com/mstan/nesrecomp) and
+  [recomp-ui](https://github.com/mstan/recomp-ui), both PolyForm
+  Noncommercial 1.0.0 — see `nesrecomp/LICENSE` and `recomp-ui/LICENSE`.
+- Somari, Sonic The Hedgehog (NES), Sonic 3D Blast 6, Super Sonic 5 and
+  Chaosu Hanma / The Hummer are the work of Hummer Team and their publishers.
+  This project contains none of their code or data; it only translates a
+  cartridge image the user supplies.
