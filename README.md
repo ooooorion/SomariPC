@@ -123,11 +123,16 @@ screen reads when it is confirmed. No level data is patched and no code is
 injected, so every stage, the final zone and the special stage behave exactly
 as on the cartridge. Command-line forms: `--warp ENTRY` (`zone*3+stage`, `15`
 final, `16` special), `--sound-test TRACK` and `--level-select` (restart and
-open the screen for browsing).
+open the screen for browsing). `ENTRY@FRAME` (`--warp 12@600`) starts the
+sequence after that many frames of play, which exercises a restart from a
+running machine.
 
 A warp restarts the machine first, because the code is only checked at the
 title screen; expect a few seconds of the game's own title, select screen and
-stage fade rather than an instant cut.
+stage fade rather than an instant cut. The restart is the framework's whole
+machine power-on (`cyc_power_on`, the same call the host makes at start-up),
+not a CPU-only reset: resetting just the 6502 from a running frame leaves the
+PPU and APU on a different clock and the picture breaks up.
 
 The last two dumps name the 卡聖 MMC3-clone board in their iNES header (mapper
 121 and 187) instead of the MMC3 their payload programs. `tools/prepare_rom.py`
@@ -237,6 +242,9 @@ Measured on the Windows x64 Release build in this workspace:
   run on the cycle interpreter, as the framework does for a foreign image.
 - Level select browsing: `--level-select` lands on the cartridge's own select
   screen with no stage started, so the player picks there.
+- Restart from a running frame: `--warp 12@600` (600 frames of play first)
+  boots the title cleanly and lands in Star Light Zone; with a CPU-only reset
+  the same run produced a corrupted picture, which is what the squash fixed.
 - Title menu: the windowed build took the Start press on the title screen, the
   machine paused, and the overlay rendered for ten seconds without an ImGui
   assertion (`SOMARI_DEBUG_TITLE=1` logs `title menu opened`). The still-screen

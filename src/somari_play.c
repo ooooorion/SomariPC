@@ -85,6 +85,7 @@ typedef struct {
 } WarpScript;
 
 static WarpScript s_warp;
+static int s_warp_delay;   /* frames to leave the machine alone before starting */
 
 static const uint8_t k_select_code[] = {
     PAD_LEFT, PAD_DOWN, PAD_B, PAD_A, PAD_RIGHT, PAD_UP, PAD_A, PAD_B, PAD_UP, PAD_DOWN,
@@ -238,7 +239,10 @@ bool somari_play_switch_image(unsigned index)
     free(buf);
     if (!ok) return false;
     /* A different cartridge is a different program: restart it, and keep the
-     * native blocks for the image they were compiled from. */
+     * native blocks for the image they were compiled from. The machine's
+     * power-on (cyc_power_on, as at start-up) resets the PPU, APU and cycle
+     * scheduler too; a CPU-only reset would leave them mid-frame. */
+    cyc_power_on(0);
     cyc_run_power_on();
     cyc_run_native = cyc_prg_hash() == cyc_native_prg_hash;
     s_image_current = index;
@@ -289,6 +293,13 @@ static void start_warp(int entry, int sound, bool browse)
     s_warp.frame = 0;
 }
 
+/* QA: start the sequence after `delay` frames of ordinary play, to exercise a
+ * restart from a machine that is deep in a running frame (--warp 12@600). */
+void somari_play_warp_after(int delay)
+{
+    s_warp_delay = delay > 0 ? delay : 0;
+}
+
 void somari_play_warp(int entry)
 {
     if (entry < 0) entry = 0;
@@ -310,6 +321,8 @@ void somari_play_open_select(void)
 
 bool somari_play_warping(void)
 {
+    /* A delayed sequence has not started yet: the player still owns the pad. */
+    if (s_warp_delay > 0) return false;
     return s_warp.state != WARP_IDLE && s_warp.state != WARP_DONE;
 }
 
@@ -336,11 +349,21 @@ void somari_play_frame(void)
         somari_play_switch_image(index);
     }
     if (s_warp.state == WARP_IDLE || s_warp.state == WARP_DONE) return;
+    if (s_warp_delay > 0) {
+        s_warp_delay--;
+        return;
+    }
     s_warp.frame++;
 
     switch (s_warp.state) {
     case WARP_RESTART:
-        if (s_warp.frame == 1) cyc_run_power_on();
+        if (s_warp.frame == 1) {
+            /* The full power-on the host performs at start-up: resetting only
+             * the CPU from a running frame leaves the PPU and the APU on a
+             * different clock, which corrupts the picture. */
+            cyc_power_on(0);
+            cyc_run_power_on();
+        }
         if (s_warp.frame >= WARP_RESTART_FRAMES) {
             s_warp.state = WARP_CODE;
             s_warp.frame = 0;

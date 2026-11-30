@@ -152,9 +152,17 @@ static bool warp_option(const char *value, bool sound)
     if (!value || !*value) return false;
     char *end = NULL;
     long n = strtol(value, &end, 0);
-    if (end == value || (end && *end) || n < 0 || n > 0x2D) return false;
+    if (end == value || n < 0 || n > 0x2D) return false;
+    long delay = 0;
+    if (*end == '@') {
+        char *dend = NULL;
+        delay = strtol(end + 1, &dend, 0);
+        if (dend == end + 1 || *dend || delay < 0) return false;
+        end = dend;
+    }
     if (sound) somari_play_sound_test((int)n);
     else somari_play_warp((int)n);
+    somari_play_warp_after((int)delay);
     return true;
 }
 
