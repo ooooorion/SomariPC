@@ -68,12 +68,15 @@ enum {
     WARP_DONE
 };
 
-/* Frames each part of the sequence lasts. The code needs a real press and a
- * real release per button; the screen takes a few seconds to fade in. */
-#define WARP_RESTART_FRAMES 300
-#define WARP_HOLD_FRAMES 8
-#define WARP_RELEASE_FRAMES 8
-#define WARP_SCREEN_FRAMES 250
+/* Frames each part of the sequence lasts, each measured against the cartridge:
+ * the title accepts the code from about frame 150 after power-on (a code typed
+ * at 100 is missed), the code is still read at three frames per press, and the
+ * select screen ignores the pad until about 120 frames after the code, so 140
+ * leaves margin. Together this is ~7 s instead of ~13 s. */
+#define WARP_RESTART_FRAMES 170
+#define WARP_HOLD_FRAMES 3
+#define WARP_RELEASE_FRAMES 3
+#define WARP_SCREEN_FRAMES 140
 #define WARP_CONFIRM_FRAMES 8
 
 typedef struct {

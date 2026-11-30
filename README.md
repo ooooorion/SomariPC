@@ -128,11 +128,22 @@ sequence after that many frames of play, which exercises a restart from a
 running machine.
 
 A warp restarts the machine first, because the code is only checked at the
-title screen; expect a few seconds of the game's own title, select screen and
-stage fade rather than an instant cut. The restart is the framework's whole
-machine power-on (`cyc_power_on`, the same call the host makes at start-up),
-not a CPU-only reset: resetting just the 6502 from a running frame leaves the
-PPU and APU on a different clock and the picture breaks up.
+title screen; expect the game's own title, select screen and stage fade rather
+than an instant cut, about seven seconds in all. The restart is the
+framework's whole machine power-on (`cyc_power_on`, the same call the host
+makes at start-up), not a CPU-only reset: resetting just the 6502 from a
+running frame leaves the PPU and APU on a different clock and the picture
+breaks up.
+
+There is no shorter way in, and the timings are the cartridge's floor: it
+accepts the code from about frame 150 after power-on (170 is used), still
+reads it at three frames per press, and ignores the pad on its select screen
+until about 120 frames after the code (140 is used). Switching screens through
+memory does not work either: RAM at the title, on the select screen and in play
+differs only in PPU/APU shadows and counters once repeated runs are filtered
+out, the engine picks its screen in code; poking `$0604` before the title's own
+Start leaves that path loading its fixed stage; and any stray button before the
+code breaks the sequence (a `Down` probe turns it into a plain Start).
 
 The last two dumps name the 卡聖 MMC3-clone board in their iNES header (mapper
 121 and 187) instead of the MMC3 their payload programs. `tools/prepare_rom.py`
@@ -242,6 +253,10 @@ Measured on the Windows x64 Release build in this workspace:
   run on the cycle interpreter, as the framework does for a foreign image.
 - Level select browsing: `--level-select` lands on the cartridge's own select
   screen with no stage started, so the player picks there.
+- Warp timing: with the sequence at 170 + 78 + 140 frames, `--warp 12` reaches
+  Star Light, `--warp 3` Marble, `--level-select` the untouched select screen
+  and `--sound-test 0x20` the screen playing track 20, in about seven seconds
+  from a cold boot (the earlier 300 + 208 + 250 frames took twice that).
 - Restart from a running frame: `--warp 12@600` (600 frames of play first)
   boots the title cleanly and lands in Star Light Zone; with a CPU-only reset
   the same run produced a corrupted picture, which is what the squash fixed.
