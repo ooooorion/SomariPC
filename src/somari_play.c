@@ -1,0 +1,578 @@
+/*
+ * somari_play.c - level select, sound test and cartridge swapping.
+ *
+ * Somari's engine carries a hidden select screen: at the title screen the game
+ * checks for Left, Down, B, A, Right, Up, A, B, Up, Down, Up, Down, Start and
+ * then lists five zones of three stages, the final zone, the special stage and
+ * a sound test. That screen is the game's own level loader, so using it is
+ * exactly the warp a player would get from the cartridge - no level data is
+ * patched and no code is injected.
+ *
+ * The port types that code itself and then writes the two bytes the screen
+ * reads (the selected entry and the sound number), so the runtime menu can
+ * offer "Zone / Stage / Warp" and "Track / Play" instead of a fourteen-button
+ * sequence. The code is only checked at the title screen, so a warp restarts
+ * the machine first; the transport writes are plain CPU RAM stores between
+ * frames (cyc_mod_poke), not changes to the program.
+ *
+ * The same file swaps the inserted cartridge: every Hummer Team re-skin runs
+ * the same engine, so one executable boots any of them. Only the image this
+ * build compiled its native blocks from runs those blocks; an accepted other
+ * image runs on the framework's cycle-accurate interpreter, exactly as the
+ * framework documents for multi-image builds.
+ */
+#include "somari_play.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cyc_core.h"
+#include "cyc_mod.h"
+#include "cyc_recomp.h"
+#include "cyc_run.h"
+
+#ifdef CYC_WITH_RECOMP_UI
+#include "cyc_ui.h"
+#include "recomp_runtime_ui.h"
+#endif
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+/* NES pad bits, MSB first: A B Select Start Up Down Left Right. */
+#define PAD_A 0x80u
+#define PAD_B 0x40u
+#define PAD_START 0x10u
+#define PAD_UP 0x08u
+#define PAD_DOWN 0x04u
+#define PAD_LEFT 0x02u
+#define PAD_RIGHT 0x01u
+
+/* CPU RAM the select screen keeps its state in. The screen writes these where
+ * the cartridge's RAM layout puts them; they hold the highlighted entry and
+ * the sound number, which the screen reads when the player confirms. */
+#define SELECT_ENTRY_ADDR 0x0604
+#define SELECT_SOUND_ADDR 0x0605
+
+/* ---- warp script ------------------------------------------------------- */
+
+enum {
+    WARP_IDLE = 0,
+    WARP_RESTART,   /* the machine was just reset: let the title come up */
+    WARP_CODE,      /* type the select-screen code on the title screen */
+    WARP_SCREEN,    /* the game is drawing its select screen */
+    WARP_SELECT,    /* write the choice, then confirm it */
+    WARP_CONFIRM,
+    WARP_DONE
+};
+
+/* Frames each part of the sequence lasts. The code needs a real press and a
+ * real release per button; the screen takes a few seconds to fade in. */
+#define WARP_RESTART_FRAMES 300
+#define WARP_HOLD_FRAMES 8
+#define WARP_RELEASE_FRAMES 8
+#define WARP_SCREEN_FRAMES 250
+#define WARP_CONFIRM_FRAMES 8
+
+typedef struct {
+    int state;
+    int frame;      /* frames spent in this state */
+    int entry;      /* select-screen entry to confirm */
+    int sound;      /* sound number to set first, or -1 */
+} WarpScript;
+
+static WarpScript s_warp;
+
+static const uint8_t k_select_code[] = {
+    PAD_LEFT, PAD_DOWN, PAD_B, PAD_A, PAD_RIGHT, PAD_UP, PAD_A, PAD_B, PAD_UP, PAD_DOWN,
+    PAD_UP,   PAD_DOWN, PAD_START,
+};
+#define SELECT_CODE_LEN ((int)(sizeof k_select_code / sizeof k_select_code[0]))
+
+/* ---- cartridge images -------------------------------------------------- */
+
+typedef struct {
+    char path[1024];
+    char name[128];
+    uint32_t prg_hash;
+} PlayImage;
+
+static PlayImage s_images[SOMARI_PLAY_MAX_IMAGES];
+static unsigned s_image_count;
+static unsigned s_image_current;
+static bool s_images_scanned;
+static int s_pending_image = -1;   /* queued swap, taken at the next frame */
+
+/* 2166136261 * 16777619 in the same order hw_machine.c's cyc_prg_hash uses. */
+static uint32_t fnv1a_prg(const uint8_t *data, size_t len)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; i++) h = (h ^ data[i]) * 16777619u;
+    return h;
+}
+
+static bool read_image(const char *path, uint8_t **out, size_t *out_size, uint32_t *prg_hash,
+                       unsigned *mapper)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
+    long size = ftell(f);
+    if (size <= 16) { fclose(f); return false; }
+    rewind(f);
+    uint8_t *buf = (uint8_t *)malloc((size_t)size);
+    if (!buf) { fclose(f); return false; }
+    size_t got = fread(buf, 1, (size_t)size, f);
+    fclose(f);
+    if (got != (size_t)size) { free(buf); return false; }
+    if (memcmp(buf, "NES\x1a", 4) != 0) { free(buf); return false; }
+    size_t prg_len = (size_t)buf[4] * 16384u;
+    if (prg_len == 0 || 16 + prg_len > (size_t)size) { free(buf); return false; }
+    if (prg_hash) *prg_hash = fnv1a_prg(buf + 16, prg_len);
+    if (mapper) *mapper = (unsigned)((buf[7] & 0xF0) | (buf[6] >> 4));
+    *out = buf;
+    *out_size = (size_t)size;
+    return true;
+}
+
+static void add_image(const char *path)
+{
+    if (s_image_count == SOMARI_PLAY_MAX_IMAGES) return;
+    uint8_t *buf = NULL;
+    size_t size = 0;
+    uint32_t hash = 0;
+    unsigned mapper = 0;
+    if (!read_image(path, &buf, &size, &hash, &mapper)) return;
+    free(buf);
+    /* The 卡聖 dumps name their MMC3 clone in the header (mapper 121/187) and
+     * their board is not the one the payload programs, so the machine cannot
+     * parse them; they stay out of the list rather than fail after a swap. */
+    if (mapper != 4) return;
+    for (unsigned i = 0; i < s_image_count; i++)
+        if (s_images[i].prg_hash == hash) return;   /* the same dump twice */
+    PlayImage *img = &s_images[s_image_count++];
+    snprintf(img->path, sizeof img->path, "%s", path);
+    const char *base = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '\\' || *p == '/') base = p + 1;
+    snprintf(img->name, sizeof img->name, "%s", base);
+    char *dot = strrchr(img->name, '.');
+    if (dot && dot != img->name) *dot = 0;
+    img->prg_hash = hash;
+}
+
+#if defined(_WIN32)
+static void scan_dir(const char *dir)
+{
+    char pattern[1200];
+    snprintf(pattern, sizeof pattern, "%s\\*.nes", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char path[1200];
+        snprintf(path, sizeof path, "%s\\%s", dir, fd.cFileName);
+        add_image(path);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+#endif
+
+/* ROMs/ beside the executable (a packaged build), else beside the working
+ * directory (a build tree run from the project root). */
+static void scan_images(void)
+{
+    if (s_images_scanned) return;
+    s_images_scanned = true;
+#if defined(_WIN32)
+    const char *dirs[] = { "ROMs", "roms", "..\\ROMs" };
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++) scan_dir(dirs[i]);
+    char exe[1024];
+    DWORD n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof exe);
+    if (n > 0 && n < sizeof exe) {
+        char *slash = strrchr(exe, '\\');
+        if (slash) {
+            *slash = 0;
+            char dir[1200];
+            snprintf(dir, sizeof dir, "%s\\ROMs", exe);
+            scan_dir(dir);
+        }
+    }
+#endif
+}
+
+unsigned somari_play_image_count(void)
+{
+    scan_images();
+    return s_image_count;
+}
+
+const char *somari_play_image_name(unsigned index)
+{
+    scan_images();
+    return index < s_image_count ? s_images[index].name : "";
+}
+
+unsigned somari_play_current_image(void)
+{
+    return s_image_current;
+}
+
+void somari_play_queue_image(unsigned index)
+{
+    s_pending_image = (int)index;
+}
+
+bool somari_play_switch_image(unsigned index)
+{
+    scan_images();
+    if (index >= s_image_count || index == s_image_current) return false;
+    uint8_t *buf = NULL;
+    size_t size = 0;
+    if (!read_image(s_images[index].path, &buf, &size, NULL, NULL)) return false;
+    bool ok = cyc_load_ines(buf, size);
+    free(buf);
+    if (!ok) return false;
+    /* A different cartridge is a different program: restart it, and keep the
+     * native blocks for the image they were compiled from. */
+    cyc_run_power_on();
+    cyc_run_native = cyc_prg_hash() == cyc_native_prg_hash;
+    s_image_current = index;
+#ifdef CYC_WITH_RECOMP_UI
+    cyc_ui_set_toast("Cartridge", s_images[index].name);
+#endif
+    return true;
+}
+
+/* ---- warp script ------------------------------------------------------- */
+
+static int pad_for_state(void)
+{
+    switch (s_warp.state) {
+    case WARP_CODE: {
+        int press = s_warp.frame / (WARP_HOLD_FRAMES + WARP_RELEASE_FRAMES);
+        int phase = s_warp.frame % (WARP_HOLD_FRAMES + WARP_RELEASE_FRAMES);
+        if (press >= SELECT_CODE_LEN || phase >= WARP_HOLD_FRAMES) return 0;
+        return k_select_code[press];
+    }
+    case WARP_CONFIRM:
+        /* The sound row plays its number on A; every other entry starts its
+         * stage on Start. */
+        return s_warp.sound >= 0 ? PAD_A : PAD_START;
+    default:
+        return 0;
+    }
+}
+
+static int confirm_frames(void)
+{
+    return WARP_CONFIRM_FRAMES;
+}
+
+static bool debug_warp(void)
+{
+    return getenv("SOMARI_DEBUG_WARP") != NULL;
+}
+
+static void start_warp(int entry, int sound)
+{
+    if (debug_warp()) fprintf(stderr, "[warp] queue entry=%d sound=%d\n", entry, sound);
+    memset(&s_warp, 0, sizeof s_warp);
+    s_warp.state = WARP_RESTART;
+    s_warp.entry = entry;
+    s_warp.sound = sound;
+    s_warp.frame = 0;
+}
+
+void somari_play_warp(int entry)
+{
+    if (entry < 0) entry = 0;
+    if (entry > SOMARI_PLAY_SOUND_ROW) entry = SOMARI_PLAY_SOUND_ROW;
+    start_warp(entry, -1);
+}
+
+void somari_play_sound_test(int track)
+{
+    if (track < 0) track = 0;
+    if (track > 0x2D) track = 0x2D;
+    start_warp(SOMARI_PLAY_SOUND_ROW, track);
+}
+
+bool somari_play_warping(void)
+{
+    return s_warp.state != WARP_IDLE && s_warp.state != WARP_DONE;
+}
+
+void somari_play_power_on(void)
+{
+    /* A warp queued from the command line must survive the host's power-on
+     * (options are parsed before the machine starts), so only a warp the
+     * script already finished is dropped here. */
+    if (s_warp.state == WARP_DONE) memset(&s_warp, 0, sizeof s_warp);
+    scan_images();
+    /* The host has just loaded an image: find it so the menu shows which
+     * cartridge is in the machine. */
+    uint32_t hash = cyc_prg_hash();
+    s_image_current = 0;
+    for (unsigned i = 0; i < s_image_count; i++)
+        if (s_images[i].prg_hash == hash) { s_image_current = i; break; }
+}
+
+void somari_play_frame(void)
+{
+    if (s_pending_image >= 0) {
+        unsigned index = (unsigned)s_pending_image;
+        s_pending_image = -1;
+        somari_play_switch_image(index);
+    }
+    if (s_warp.state == WARP_IDLE || s_warp.state == WARP_DONE) return;
+    s_warp.frame++;
+
+    switch (s_warp.state) {
+    case WARP_RESTART:
+        if (s_warp.frame == 1) cyc_run_power_on();
+        if (s_warp.frame >= WARP_RESTART_FRAMES) {
+            s_warp.state = WARP_CODE;
+            s_warp.frame = 0;
+        }
+        break;
+    case WARP_CODE:
+        if (s_warp.frame >= SELECT_CODE_LEN * (WARP_HOLD_FRAMES + WARP_RELEASE_FRAMES)) {
+            s_warp.state = WARP_SCREEN;
+            s_warp.frame = 0;
+        }
+        break;
+    case WARP_SCREEN:
+        if (s_warp.frame >= WARP_SCREEN_FRAMES) {
+            s_warp.state = WARP_SELECT;
+            s_warp.frame = 0;
+        }
+        break;
+    case WARP_SELECT: {
+        /* The screen reads both bytes when the player confirms, so they are
+         * written in the frame the confirmation starts. */
+        if (debug_warp())
+            fprintf(stderr, "[warp] select entry=%d sound=%d at frame %ld\n", s_warp.entry, s_warp.sound,
+                    (long)s_warp.frame);
+        cyc_mod_poke(SELECT_ENTRY_ADDR, (uint8_t)s_warp.entry);
+        if (s_warp.sound >= 0) cyc_mod_poke(SELECT_SOUND_ADDR, (uint8_t)s_warp.sound);
+        s_warp.state = WARP_CONFIRM;
+        s_warp.frame = 0;
+        break;
+    }
+    case WARP_CONFIRM:
+        if (s_warp.frame >= confirm_frames()) {
+            s_warp.state = WARP_DONE;
+            s_warp.frame = 0;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void somari_play_input(uint8_t buttons[2])
+{
+    if (!somari_play_warping()) return;
+    buttons[0] = (uint8_t)pad_for_state();
+    buttons[1] = 0;
+}
+
+/* ---- runtime menu ------------------------------------------------------ */
+
+#ifdef CYC_WITH_RECOMP_UI
+
+static const char *const k_zone_choices[SOMARI_PLAY_ZONES + 2] = {
+    "Green Hill Zone", "Marble Zone", "Spring Yard Zone", "Labyrinth Zone", "Star Light Zone",
+    "Final Zone", "Special Stage",
+};
+static const char *const k_stage_choices[SOMARI_PLAY_STAGES] = { "1", "2", "3" };
+
+/* Everything the select screen can play: stop, the eleven sound effects and
+ * the fourteen music tracks. */
+static const int k_sound_values[] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D,
+};
+#define SOUND_COUNT ((int)(sizeof k_sound_values / sizeof k_sound_values[0]))
+
+static const char *const k_sound_choices[SOUND_COUNT] = {
+    "00  stop", "01", "02", "03", "04", "05", "06", "07", "08", "09", "0A", "0B",
+    "20  music 1", "21  music 2", "22  music 3", "23  music 4", "24  music 5", "25  music 6",
+    "26  music 7", "27  music 8", "28  music 9", "29  music 10", "2A  music 11", "2B  music 12",
+    "2C  music 13", "2D  music 14",
+};
+
+static int s_zone;
+static int s_stage;
+static int s_track;
+
+static RecompRuntimeUiItem s_items[SOMARI_PLAY_MAX_IMAGES + 8];
+static size_t s_item_count;
+static char s_cart_labels[SOMARI_PLAY_MAX_IMAGES][96];
+static const char *s_cart_choices[SOMARI_PLAY_MAX_IMAGES];
+static bool s_menu_built;
+
+static bool key_is(const RecompRuntimeUiItem *item, const char *key)
+{
+    return item->key && strcmp(item->key, key) == 0;
+}
+
+static void build_menu(void)
+{
+    if (s_menu_built) return;
+    s_menu_built = true;
+    unsigned images = somari_play_image_count();
+
+    RecompRuntimeUiItem *it = &s_items[s_item_count++];
+    *it = (RecompRuntimeUiItem){ "game.level.zone", "Level Select", "Zone",
+                                 "The stage the warp starts.", RECOMP_RUNTIME_UI_CHOICE, 0,
+                                 SOMARI_PLAY_ZONES + 1, 1, k_zone_choices,
+                                 sizeof k_zone_choices / sizeof k_zone_choices[0], NULL };
+    it = &s_items[s_item_count++];
+    *it = (RecompRuntimeUiItem){ "game.level.stage", "Level Select", "Stage", "Act of the zone.",
+                                 RECOMP_RUNTIME_UI_CHOICE, 0, SOMARI_PLAY_STAGES - 1, 1,
+                                 k_stage_choices, SOMARI_PLAY_STAGES, NULL };
+    it = &s_items[s_item_count++];
+    *it = (RecompRuntimeUiItem){ "game.level.warp", "Level Select", "Warp to stage",
+                                 "Restarts the cartridge, enters the game's own level select and "
+                                 "starts the chosen stage.",
+                                 RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL };
+    it = &s_items[s_item_count++];
+    *it = (RecompRuntimeUiItem){ "game.sound.track", "Sound Test", "Track",
+                                 "Sound the select screen plays (effects 01-0B, music 20-2D).",
+                                 RECOMP_RUNTIME_UI_CHOICE, 0, SOUND_COUNT - 1, 1, k_sound_choices,
+                                 SOUND_COUNT, NULL };
+    it = &s_items[s_item_count++];
+    *it = (RecompRuntimeUiItem){ "game.sound.play", "Sound Test", "Play",
+                                 "Restarts the cartridge, opens the sound test and plays the track.",
+                                 RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, NULL, 0, NULL };
+    if (images > 0) {
+        for (unsigned i = 0; i < images; i++) {
+            snprintf(s_cart_labels[i], sizeof s_cart_labels[i], "%s", somari_play_image_name(i));
+            s_cart_choices[i] = s_cart_labels[i];
+        }
+        it = &s_items[s_item_count++];
+        *it = (RecompRuntimeUiItem){ "game.cart.image", "Cartridge", "Inserted image",
+                                     "Boot another Hummer Team re-skin without restarting the "
+                                     "program. Images other than this build's run on the cycle "
+                                     "interpreter.",
+                                     RECOMP_RUNTIME_UI_CHOICE, 0, (int)images - 1, 1, s_cart_choices,
+                                     images, NULL };
+    }
+}
+
+static int menu_get(void *ctx, const RecompRuntimeUiItem *item, int *out)
+{
+    (void)ctx;
+    if (key_is(item, "game.level.zone")) { *out = s_zone; return 1; }
+    if (key_is(item, "game.level.stage")) { *out = s_stage; return 1; }
+    if (key_is(item, "game.sound.track")) { *out = s_track; return 1; }
+    if (key_is(item, "game.cart.image")) { *out = (int)somari_play_current_image(); return 1; }
+    return 0;
+}
+
+static int menu_set(void *ctx, const RecompRuntimeUiItem *item, int value)
+{
+    (void)ctx;
+    if (key_is(item, "game.level.zone")) {
+        if (value < 0 || value > SOMARI_PLAY_ZONES + 1) return 0;
+        s_zone = value;
+        return 1;
+    }
+    if (key_is(item, "game.level.stage")) {
+        if (value < 0 || value >= SOMARI_PLAY_STAGES) return 0;
+        s_stage = value;
+        return 1;
+    }
+    if (key_is(item, "game.sound.track")) {
+        if (value < 0 || value >= SOUND_COUNT) return 0;
+        s_track = value;
+        return 1;
+    }
+    if (key_is(item, "game.cart.image")) {
+        return somari_play_switch_image((unsigned)value) ? 1 : 0;
+    }
+    return 0;
+}
+
+static int warp_entry(void)
+{
+    if (s_zone < SOMARI_PLAY_ZONES) return s_zone * SOMARI_PLAY_STAGES + s_stage;
+    return s_zone == SOMARI_PLAY_ZONES ? SOMARI_PLAY_FINAL : SOMARI_PLAY_SPECIAL;
+}
+
+static int menu_run(void *ctx, const RecompRuntimeUiItem *item)
+{
+    (void)ctx;
+    if (key_is(item, "game.level.warp")) {
+        somari_play_warp(warp_entry());
+        return 1;
+    }
+    if (key_is(item, "game.sound.play")) {
+        somari_play_sound_test(k_sound_values[s_track]);
+        return 1;
+    }
+    return 0;
+}
+
+static const RecompRuntimeUiCallbacks s_menu_callbacks = {
+    .context = NULL,
+    .get_value = menu_get,
+    .set_value = menu_set,
+    .run_action = menu_run,
+};
+
+#endif /* CYC_WITH_RECOMP_UI */
+
+const void *somari_play_menu_items(size_t *count)
+{
+#ifdef CYC_WITH_RECOMP_UI
+    build_menu();
+    if (count) *count = s_item_count;
+    return s_items;
+#else
+    if (count) *count = 0;
+    return NULL;
+#endif
+}
+
+const void *somari_play_menu_callbacks(void)
+{
+#ifdef CYC_WITH_RECOMP_UI
+    return &s_menu_callbacks;
+#else
+    return NULL;
+#endif
+}
+
+/* ---- persisted choices ------------------------------------------------- */
+
+int somari_play_get_choice(const char *key)
+{
+#ifdef CYC_WITH_RECOMP_UI
+    if (!key) return 0;
+    if (strcmp(key, "WarpZone") == 0) return s_zone;
+    if (strcmp(key, "WarpStage") == 0) return s_stage;
+    if (strcmp(key, "SoundTrack") == 0) return s_track;
+#else
+    (void)key;
+#endif
+    return 0;
+}
+
+void somari_play_set_choice(const char *key, int value)
+{
+#ifdef CYC_WITH_RECOMP_UI
+    if (!key) return;
+    if (strcmp(key, "WarpZone") == 0) s_zone = value < 0 ? 0 : value > SOMARI_PLAY_ZONES + 1 ? SOMARI_PLAY_ZONES + 1 : value;
+    else if (strcmp(key, "WarpStage") == 0) s_stage = value < 0 ? 0 : value >= SOMARI_PLAY_STAGES ? SOMARI_PLAY_STAGES - 1 : value;
+    else if (strcmp(key, "SoundTrack") == 0) s_track = value < 0 ? 0 : value >= SOUND_COUNT ? SOUND_COUNT - 1 : value;
+#else
+    (void)key;
+    (void)value;
+#endif
+}

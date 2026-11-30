@@ -2,7 +2,8 @@
  * somari_host.c - the game's additions to the cycle host.
  *
  * Everything the port adds to the stock NESRecomp host lives here: the
- * widescreen picture modes, the persisted display choice and the game's own
+ * widescreen picture modes, the persisted display choice, the level
+ * select/sound test and cartridge swap (somari_play.c) and the game's own
  * command-line/debug options. The host keeps turbo, rewind, save states, the
  * debug console and the launcher; this file only supplies what is specific to
  * Somari.
@@ -15,6 +16,7 @@
 
 #include "cyc_render.h"
 #include "cyc_video.h"
+#include "somari_play.h"
 #include "somari_wide.h"
 
 #include <stdio.h>
@@ -67,13 +69,18 @@ static bool set_view_mode(void *ctx, int mode)
     return true;
 }
 
-/* config.ini [Game]: one row, the picture the player last chose. */
+/* config.ini [Game]: the picture and the level-select/sound-test choices the
+ * player last made. */
 static void load_setting(void *ctx, const char *key, const char *value)
 {
     (void)ctx;
-    if (!key || strcmp(key, "Aspect") != 0) return;
-    int mode;
-    if (nes_video_geometry_parse(value, &mode)) apply_mode(mode);
+    if (!key || !value) return;
+    if (strcmp(key, "Aspect") == 0) {
+        int mode;
+        if (nes_video_geometry_parse(value, &mode)) apply_mode(mode);
+        return;
+    }
+    somari_play_set_choice(key, atoi(value));
 }
 
 static void save_settings(void *ctx, FILE *f)
@@ -81,6 +88,9 @@ static void save_settings(void *ctx, FILE *f)
     (void)ctx;
     if (!f) return;
     fprintf(f, "Aspect = %s\n", nes_video_geometry_name(s_mode));
+    fprintf(f, "WarpZone = %d\n", somari_play_get_choice("WarpZone"));
+    fprintf(f, "WarpStage = %d\n", somari_play_get_choice("WarpStage"));
+    fprintf(f, "SoundTrack = %d\n", somari_play_get_choice("SoundTrack"));
 }
 
 /* Optional: print the PRG window and the CPU's last PC for debugging a
@@ -88,11 +98,20 @@ static void save_settings(void *ctx, FILE *f)
 static void frame_begin(void *ctx)
 {
     (void)ctx;
+    somari_play_frame();
     if (!getenv("SOMARI_DEBUG_BANKS")) return;
     fprintf(stderr, "[banks] %05X %05X %05X %05X %05X %05X %05X %05X\n", (unsigned)hw_cart.prg_off[0],
             (unsigned)hw_cart.prg_off[1], (unsigned)hw_cart.prg_off[2], (unsigned)hw_cart.prg_off[3],
             (unsigned)hw_cart.prg_off[4], (unsigned)hw_cart.prg_off[5], (unsigned)hw_cart.prg_off[6],
             (unsigned)hw_cart.prg_off[7]);
+}
+
+/* The warp script types on the pad itself, so it takes the controller while it
+ * runs (the player is watching the game's own screens). */
+static void input(void *ctx, uint8_t buttons[2])
+{
+    (void)ctx;
+    somari_play_input(buttons);
 }
 
 static void power_on(void *ctx)
@@ -102,39 +121,73 @@ static void power_on(void *ctx)
         somari_wide_init();
         s_initialized = true;
     }
+    somari_play_power_on();
     /* The window may already exist (launcher -> game); restate the mode so the
      * first presented frame uses it. */
     apply_mode(s_mode);
 }
 
+/* 0-17 are the select screen's own entries: 0-14 the five zones' three
+ * stages, 15 the final zone, 16 the special stage, 17 the sound row. */
+static bool warp_option(const char *value, bool sound)
+{
+    if (!value || !*value) return false;
+    char *end = NULL;
+    long n = strtol(value, &end, 0);
+    if (end == value || (end && *end) || n < 0 || n > 0x2D) return false;
+    if (sound) somari_play_sound_test((int)n);
+    else somari_play_warp((int)n);
+    return true;
+}
+
 static bool option(void *ctx, const char *name, const char *value)
 {
     (void)ctx;
-    if (strcmp(name, "--widescreen") != 0) return false;
-    int mode;
-    if (!nes_video_geometry_parse(value, &mode)) return false;
-    apply_mode(mode);
-    return true;
+    if (strcmp(name, "--widescreen") == 0) {
+        int mode;
+        if (!nes_video_geometry_parse(value, &mode)) return false;
+        apply_mode(mode);
+        return true;
+    }
+    if (strcmp(name, "--warp") == 0) return warp_option(value, false);
+    if (strcmp(name, "--sound-test") == 0) return warp_option(value, true);
+    if (strcmp(name, "--cart") == 0) {
+        char *end = NULL;
+        long n = value ? strtol(value, &end, 0) : -1;
+        if (!value || end == value || (end && *end) || n < 0) return false;
+        somari_play_queue_image((unsigned)n);
+        return true;
+    }
+    return false;
 }
 
 static const CycHostOption options[] = {
     { "--widescreen", true, "stock|4:3|16:9|21:9|32:9|fit  presented picture width" },
+    { "--warp", true, "ENTRY  start at select-screen entry 0-17 (zone*3+stage, 15 final, 16 special)" },
+    { "--sound-test", true, "TRACK  restart, open the sound test and play 0x00-0x2D" },
+    { "--cart", true, "INDEX  boot another image from ROMs/ as if it were inserted" },
 };
 
 const CycHostExtras *cyc_host_extras(void)
 {
-    static const CycHostExtras extras = {
-        .view_modes = SOMARI_VIEW_NATIVE | SOMARI_VIEW_16_9 | SOMARI_VIEW_ADAPTIVE,
-        .get_view_mode = get_view_mode,
-        .set_view_mode = set_view_mode,
-        .load_setting = load_setting,
-        .save_settings = save_settings,
-        .power_on = power_on,
-        .frame_begin = frame_begin,
-        .options = options,
-        .option_count = sizeof(options) / sizeof(options[0]),
-        .option = option,
-        .initial_fit_width = 426,
-    };
+    static CycHostExtras extras;
+    static bool built;
+    if (!built) {
+        built = true;
+        extras.view_modes = SOMARI_VIEW_NATIVE | SOMARI_VIEW_16_9 | SOMARI_VIEW_ADAPTIVE;
+        extras.get_view_mode = get_view_mode;
+        extras.set_view_mode = set_view_mode;
+        extras.load_setting = load_setting;
+        extras.save_settings = save_settings;
+        extras.power_on = power_on;
+        extras.frame_begin = frame_begin;
+        extras.input = input;
+        extras.options = options;
+        extras.option_count = sizeof(options) / sizeof(options[0]);
+        extras.option = option;
+        extras.initial_fit_width = 426;
+        extras.menu_items = (const struct RecompRuntimeUiItem *)somari_play_menu_items(&extras.menu_item_count);
+        extras.menu_callbacks = (const struct RecompRuntimeUiCallbacks *)somari_play_menu_callbacks();
+    }
     return &extras;
 }

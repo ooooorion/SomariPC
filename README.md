@@ -67,6 +67,47 @@ Every variant shares the game integration, widescreen compositor and window;
 only the generated native code, the window title and the saves directory
 differ.
 
+**Cartridge swap (one executable, every re-skin)**
+
+Because the re-skins are the same engine, one build boots all of them: the
+runtime menu's **Cartridge** row lists every bootable image in `ROMs/` and
+inserting one restarts the machine straight into it, no second executable and
+no rebuild. `--cart N` does the same from the command line.
+
+- The image this build compiled its native blocks from runs them; the others
+  run on the framework's cycle-accurate interpreter, which the framework uses
+  for any image that is not the compiled one (its `cyc_load_ines` path).
+- Images whose board the machine cannot parse (the 卡聖 dumps, mappers
+  121/187) are not offered: they would be rejected by the cartridge loader.
+- A swap is a power-on, so unsaved progress in the previous cartridge is
+  dropped, exactly as pulling the cartridge would.
+
+**Level select and sound test**
+
+Somari carries the series' hidden select screen: `Left, Down, B, A, Right, Up,
+A, B, Up, Down, Up, Down, Start` at the title screen opens five zones of three
+stages, the final zone, the special stage and a sound test (effects `01`-`0B`,
+music `20`-`2D`). Typing fourteen buttons to reach it is the only way in, so
+the port offers it as two menu sections instead:
+
+| Menu | Row | What it does |
+| --- | --- | --- |
+| `Level Select` | `Zone`, `Stage` | the entry to start |
+| `Level Select` | `Warp to stage` | restarts the cartridge, types the code, and starts that stage |
+| `Sound Test` | `Track` | `00`, effects `01`-`0B`, music `20`-`2D` |
+| `Sound Test` | `Play` | restarts, opens the sound test and plays the track |
+
+The warp uses the game's own loader: the port types the code on the title
+screen and then stores the entry (`$0604`) and sound number (`$0605`) the
+screen reads when it is confirmed. No level data is patched and no code is
+injected, so every stage, the final zone and the special stage behave exactly
+as on the cartridge. Command-line forms: `--warp ENTRY` (`zone*3+stage`, `15`
+final, `16` special) and `--sound-test TRACK`.
+
+A warp restarts the machine first, because the code is only checked at the
+title screen; expect a few seconds of the game's own title, select screen and
+stage fade rather than an instant cut.
+
 The last two dumps name the 卡聖 MMC3-clone board in their iNES header (mapper
 121 and 187) instead of the MMC3 their payload programs. `tools/prepare_rom.py`
 writes a re-headered copy into the build tree; your image is never modified.
@@ -110,7 +151,10 @@ cmake --build build/Somari --config Release --parallel
 
 Drop the image into `ROMs/` (the variant table above shows the expected names)
 or pass `-DNESRECOMP_ROM="C:/path/game.nes"`. The built program is
-`build/<Variant>/Release/SomariRecomp.exe`.
+`build/<Variant>/Release/SomariRecomp.exe` — a single native executable with
+the launcher and the in-game menu inside it, plus the SDL2 and MSVC runtime DLLs
+the build copies beside it. Double-click it (or drag an image onto it) and the
+launcher starts; nothing else has to be installed.
 
 ### Regenerating native coverage
 
@@ -146,6 +190,10 @@ rebinds both and writes `config.ini`.
 | `Shift+F1`–`F12` | Save state slot |
 | `Alt+Enter` | Fullscreen |
 
+The runtime menu also holds the port's own rows: **Aspect** (widescreen),
+**Level Select** (zone, stage, warp), **Sound Test** (track, play) and
+**Cartridge** (swap the inserted re-skin).
+
 ## Verification
 
 Measured on the Windows x64 Release build in this workspace:
@@ -157,9 +205,18 @@ Measured on the Windows x64 Release build in this workspace:
   running (30.7% and 41.4% native before their own seed routes are collected).
 - Widescreen presentation checked from headless `--present-out` captures at
   `fit`, `16:9` and `32:9`.
+- Level select warp: `--warp 3` starts Marble Zone and `--warp 12` starts Star
+  Light Zone from a running machine (headless screenshots), matching the
+  select screen's `zone*3+stage` order.
+- Sound test: `--sound-test 0x20` reaches the select screen with `SOUND SELECT
+  20` highlighted and the track audible in `--wav-out`.
+- Cartridge swap: `--cart` boots Sonic The Hedgehog and The Hummer from the
+  same executable (headless screenshots of each title/stage); swapped images
+  run on the cycle interpreter, as the framework does for a foreign image.
 
 Not verified here: interactive play with a real keyboard/gamepad and window,
-and a full playthrough of every zone.
+a full playthrough of every zone, and a windowed screenshot of the new menu
+rows (the headless host does not draw the runtime menu).
 
 ### The two 卡聖 A9711 images
 
@@ -186,6 +243,7 @@ build from the same sources as `Somari`.
 | `CMakeLists.txt` | variant selection, ROM preparation, NESRecomp integration |
 | `game.toml` | NESRecomp game configuration (no ROM data) |
 | `src/somari_host.c` | host extras: aspect modes, settings, options |
+| `src/somari_play.c` | level select / sound test warp and cartridge swap |
 | `src/somari_wide.c` | widescreen nametable compositor |
 | `seeds/` | per-variant native coverage seeds |
 | `tools/` | setup, build, ROM preparation |

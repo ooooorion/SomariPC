@@ -82,8 +82,10 @@ include("${NESRECOMP_ROOT}/runner/cyc/project.cmake")
 
 set(SOMARI_SOURCES
     src/somari_host.c
+    src/somari_play.c
     src/somari_wide.c
 )
+
 
 
 # Native code is generated per image: a reskin's changed banks compile from
