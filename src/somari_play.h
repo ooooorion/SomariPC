@@ -47,6 +47,9 @@ void somari_play_input(uint8_t buttons[2]);
 void somari_play_warp(int entry);
 void somari_play_sound_test(int track);
 
+/* Restart and open the cartridge's own select screen, ready to be browsed. */
+void somari_play_open_select(void);
+
 bool somari_play_warping(void);
 
 /* Images in ROMs/ this executable may boot. Every Hummer Team re-skin of the

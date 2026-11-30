@@ -82,9 +82,16 @@ include("${NESRECOMP_ROOT}/runner/cyc/project.cmake")
 
 set(SOMARI_SOURCES
     src/somari_host.c
+    src/somari_pause.c
     src/somari_play.c
     src/somari_wide.c
 )
+
+# The title-screen menu is an ImGui overlay, so it only exists for a windowed
+# build: a headless host has neither SDL nor recomp-ui to draw it with.
+if(NOT NESRECOMP_HEADLESS)
+    list(APPEND SOMARI_SOURCES src/somari_pause_imgui.cpp)
+endif()
 
 
 

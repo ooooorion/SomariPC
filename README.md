@@ -82,6 +82,26 @@ no rebuild. `--cart N` does the same from the command line.
 - A swap is a power-on, so unsaved progress in the previous cartridge is
   dropped, exactly as pulling the cartridge would.
 
+**Title-screen menu**
+
+Sonic 3 answers Start on its title screen with a menu; this port does the same.
+Press Start while the picture is still — the title screen, or the cartridge's
+select screen — and a small overlay appears over the frozen picture:
+
+| Button | What it does |
+| --- | --- |
+| `START GAME` | hands the Start press back to the game, which begins the stage |
+| `LEVEL SELECT` | restarts and opens the cartridge's own select screen, ready to browse |
+
+Arrows / D-pad move between the buttons, Enter or A chooses, Esc or B closes the
+menu. The overlay is a game-owned ImGui overlay: the host pauses the machine
+while it is open and routes keyboard and gamepad navigation to it, so nothing
+about it touches the emulated program. A running level scrolls the picture
+every frame, so the menu never takes a Start press away from gameplay.
+
+`--title-menu off` gives Start back to the game for scripted routes (headless
+builds default to off, since they cannot show the overlay).
+
 **Level select and sound test**
 
 Somari carries the series' hidden select screen: `Left, Down, B, A, Right, Up,
@@ -102,7 +122,8 @@ screen and then stores the entry (`$0604`) and sound number (`$0605`) the
 screen reads when it is confirmed. No level data is patched and no code is
 injected, so every stage, the final zone and the special stage behave exactly
 as on the cartridge. Command-line forms: `--warp ENTRY` (`zone*3+stage`, `15`
-final, `16` special) and `--sound-test TRACK`.
+final, `16` special), `--sound-test TRACK` and `--level-select` (restart and
+open the screen for browsing).
 
 A warp restarts the machine first, because the code is only checked at the
 title screen; expect a few seconds of the game's own title, select screen and
@@ -163,7 +184,7 @@ the interpreter. Extend it after adding to the route:
 
 ```powershell
 build\Somari\Release\SomariRecomp.exe ROMs\Somari.nes --headless --frames 9000 `
-    --input tools\routes\long.txt --miss-log build\miss.txt
+    --title-menu off --input tools\routes\long.txt --miss-log build\miss.txt
 copy build\miss.txt seeds\Somari_seeds.txt
 ```
 
@@ -189,6 +210,7 @@ rebinds both and writes `config.ini`.
 | `F1`–`F12` | Load state slot |
 | `Shift+F1`–`F12` | Save state slot |
 | `Alt+Enter` | Fullscreen |
+| Start (still screen) | Title menu: `START GAME` / `LEVEL SELECT` |
 
 The runtime menu also holds the port's own rows: **Aspect** (widescreen),
 **Level Select** (zone, stage, warp), **Sound Test** (track, play) and
@@ -213,10 +235,19 @@ Measured on the Windows x64 Release build in this workspace:
 - Cartridge swap: `--cart` boots Sonic The Hedgehog and The Hummer from the
   same executable (headless screenshots of each title/stage); swapped images
   run on the cycle interpreter, as the framework does for a foreign image.
+- Level select browsing: `--level-select` lands on the cartridge's own select
+  screen with no stage started, so the player picks there.
+- Title menu: the windowed build took the Start press on the title screen, the
+  machine paused, and the overlay rendered for ten seconds without an ImGui
+  assertion (`SOMARI_DEBUG_TITLE=1` logs `title menu opened`). The still-screen
+  test was checked frame by frame: the title holds the picture (still count
+  climbing) while a level's camera moves.
 
-Not verified here: interactive play with a real keyboard/gamepad and window,
-a full playthrough of every zone, and a windowed screenshot of the new menu
-rows (the headless host does not draw the runtime menu).
+Not verified here: interactive play with a real keyboard/gamepad and window, a
+full playthrough of every zone, and the appearance of the runtime menu or the
+title overlay (nothing in this workspace can capture the window's ImGui pass —
+the overlay's buttons, layout and navigation were compiled and exercised, not
+looked at).
 
 ### The two 卡聖 A9711 images
 
@@ -243,6 +274,8 @@ build from the same sources as `Somari`.
 | `CMakeLists.txt` | variant selection, ROM preparation, NESRecomp integration |
 | `game.toml` | NESRecomp game configuration (no ROM data) |
 | `src/somari_host.c` | host extras: aspect modes, settings, options |
+| `src/somari_pause.c` | title-menu state, still-screen test, Start handling |
+| `src/somari_pause_imgui.cpp` | the title overlay's ImGui drawing |
 | `src/somari_play.c` | level select / sound test warp and cartridge swap |
 | `src/somari_wide.c` | widescreen nametable compositor |
 | `seeds/` | per-variant native coverage seeds |

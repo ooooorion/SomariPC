@@ -81,6 +81,7 @@ typedef struct {
     int frame;      /* frames spent in this state */
     int entry;      /* select-screen entry to confirm */
     int sound;      /* sound number to set first, or -1 */
+    bool browse;    /* stop on the select screen instead of confirming */
 } WarpScript;
 
 static WarpScript s_warp;
@@ -277,13 +278,14 @@ static bool debug_warp(void)
     return getenv("SOMARI_DEBUG_WARP") != NULL;
 }
 
-static void start_warp(int entry, int sound)
+static void start_warp(int entry, int sound, bool browse)
 {
-    if (debug_warp()) fprintf(stderr, "[warp] queue entry=%d sound=%d\n", entry, sound);
+    if (debug_warp()) fprintf(stderr, "[warp] queue entry=%d sound=%d browse=%d\n", entry, sound, browse);
     memset(&s_warp, 0, sizeof s_warp);
     s_warp.state = WARP_RESTART;
     s_warp.entry = entry;
     s_warp.sound = sound;
+    s_warp.browse = browse;
     s_warp.frame = 0;
 }
 
@@ -291,14 +293,19 @@ void somari_play_warp(int entry)
 {
     if (entry < 0) entry = 0;
     if (entry > SOMARI_PLAY_SOUND_ROW) entry = SOMARI_PLAY_SOUND_ROW;
-    start_warp(entry, -1);
+    start_warp(entry, -1, false);
 }
 
 void somari_play_sound_test(int track)
 {
     if (track < 0) track = 0;
     if (track > 0x2D) track = 0x2D;
-    start_warp(SOMARI_PLAY_SOUND_ROW, track);
+    start_warp(SOMARI_PLAY_SOUND_ROW, track, false);
+}
+
+void somari_play_open_select(void)
+{
+    start_warp(0, -1, true);
 }
 
 bool somari_play_warping(void)
@@ -347,7 +354,8 @@ void somari_play_frame(void)
         break;
     case WARP_SCREEN:
         if (s_warp.frame >= WARP_SCREEN_FRAMES) {
-            s_warp.state = WARP_SELECT;
+            /* Browsing stops here: the player picks a stage on the screen. */
+            s_warp.state = s_warp.browse ? WARP_DONE : WARP_SELECT;
             s_warp.frame = 0;
         }
         break;

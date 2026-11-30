@@ -16,6 +16,7 @@
 
 #include "cyc_render.h"
 #include "cyc_video.h"
+#include "somari_pause.h"
 #include "somari_play.h"
 #include "somari_wide.h"
 
@@ -98,6 +99,7 @@ static void save_settings(void *ctx, FILE *f)
 static void frame_begin(void *ctx)
 {
     (void)ctx;
+    somari_pause_frame();
     somari_play_frame();
     if (!getenv("SOMARI_DEBUG_BANKS")) return;
     fprintf(stderr, "[banks] %05X %05X %05X %05X %05X %05X %05X %05X\n", (unsigned)hw_cart.prg_off[0],
@@ -111,8 +113,23 @@ static void frame_begin(void *ctx)
 static void input(void *ctx, uint8_t buttons[2])
 {
     (void)ctx;
+    somari_pause_input(buttons);
     somari_play_input(buttons);
 }
+
+#ifdef CYC_WITH_RECOMP_UI
+static bool pause_open(void *ctx)
+{
+    (void)ctx;
+    return somari_pause_is_open();
+}
+
+static void pause_render(void *ctx)
+{
+    (void)ctx;
+    somari_pause_render();
+}
+#endif
 
 static void power_on(void *ctx)
 {
@@ -122,6 +139,7 @@ static void power_on(void *ctx)
         s_initialized = true;
     }
     somari_play_power_on();
+    somari_pause_power_on();
     /* The window may already exist (launcher -> game); restate the mode so the
      * first presented frame uses it. */
     apply_mode(s_mode);
@@ -149,6 +167,16 @@ static bool option(void *ctx, const char *name, const char *value)
         apply_mode(mode);
         return true;
     }
+    if (strcmp(name, "--title-menu") == 0) {
+        if (!value) return false;
+        if (strcmp(value, "on") == 0) { somari_pause_set_enabled(true); return true; }
+        if (strcmp(value, "off") == 0) { somari_pause_set_enabled(false); return true; }
+        return false;
+    }
+    if (strcmp(name, "--level-select") == 0) {
+        somari_play_open_select();
+        return true;
+    }
     if (strcmp(name, "--warp") == 0) return warp_option(value, false);
     if (strcmp(name, "--sound-test") == 0) return warp_option(value, true);
     if (strcmp(name, "--cart") == 0) {
@@ -166,6 +194,8 @@ static const CycHostOption options[] = {
     { "--warp", true, "ENTRY  start at select-screen entry 0-17 (zone*3+stage, 15 final, 16 special)" },
     { "--sound-test", true, "TRACK  restart, open the sound test and play 0x00-0x2D" },
     { "--cart", true, "INDEX  boot another image from ROMs/ as if it were inserted" },
+    { "--title-menu", true, "on|off  Start on a still screen opens the port's menu (default on)" },
+    { "--level-select", false, "restart and open the cartridge's own level select screen" },
 };
 
 const CycHostExtras *cyc_host_extras(void)
@@ -182,6 +212,12 @@ const CycHostExtras *cyc_host_extras(void)
         extras.power_on = power_on;
         extras.frame_begin = frame_begin;
         extras.input = input;
+#ifdef CYC_WITH_RECOMP_UI
+        /* The title-screen menu: the host pauses the machine while it is open
+         * and hands its keyboard/gamepad navigation to ImGui. */
+        extras.ui_is_open = pause_open;
+        extras.ui_render = pause_render;
+#endif
         extras.options = options;
         extras.option_count = sizeof(options) / sizeof(options[0]);
         extras.option = option;
