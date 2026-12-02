@@ -78,6 +78,9 @@ bool somari_play_warping(void);
  * compiled image can run the native blocks). */
 unsigned somari_play_image_count(void);
 const char *somari_play_image_name(unsigned index);
+
+/* The image's file, for the launcher's inserted-media roster. */
+const char *somari_play_image_path(unsigned index);
 unsigned somari_play_current_image(void);
 bool somari_play_switch_image(unsigned index);
 

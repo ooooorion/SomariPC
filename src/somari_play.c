@@ -257,6 +257,12 @@ unsigned somari_play_current_image(void)
     return current_index();
 }
 
+const char *somari_play_image_path(unsigned index)
+{
+    scan_images();
+    return index < s_image_count ? s_images[index].path : "";
+}
+
 void somari_play_queue_image(unsigned index)
 {
     s_pending_image = (int)index;
@@ -476,6 +482,10 @@ void somari_play_frame(void)
         s_pending_image = -1;
         somari_play_switch_image(index);
     }
+    /* The cartridge in the machine is what Tab's ring starts from, whoever
+     * chose it (the launcher's roster, --cart, or a swap): while the tiles on
+     * screen are the cartridge's own, its index is the ring's anchor. */
+    if (!s_reskin_named) s_reskin = current_index();
     if (s_cycle_len > 0) {
         unsigned keep = 0, fire = 0;
         for (unsigned i = 0; i < s_cycle_len; i++) {

@@ -266,6 +266,28 @@ static const CycHostOption options[] = {
     { "--level-select", false, "restart and open the cartridge's own level select screen" },
 };
 
+/* The launcher's inserted-media roster: every cartridge found in ROMs/, with its
+ * own name beside it, so several can be inserted and the player boots whichever
+ * slot they pick (the launcher hands that slot back as the launch argument, so
+ * the machine and Tab's ring both start from it). Fewer than two images leaves
+ * the launcher's card exactly as it was. */
+static CycHostMedia s_media[SOMARI_PLAY_MAX_IMAGES];
+
+static void build_media(CycHostExtras *extras)
+{
+    unsigned count = somari_play_image_count();
+    if (count > SOMARI_PLAY_MAX_IMAGES) count = SOMARI_PLAY_MAX_IMAGES;
+    for (unsigned i = 0; i < count; i++) {
+        s_media[i].path = somari_play_image_path(i);
+        s_media[i].label = somari_play_image_name(i);
+    }
+    extras->media = count > 1 ? s_media : NULL;
+    extras->media_count = count > 1 ? (size_t)count : 0;
+    if (getenv("SOMARI_DEBUG_WARP"))
+        fprintf(stderr, "[media] roster %u entr%s for the launcher\n", extras->media_count,
+                extras->media_count == 1 ? "y" : "ies");
+}
+
 const CycHostExtras *cyc_host_extras(void)
 {
     static CycHostExtras extras;
@@ -291,6 +313,7 @@ const CycHostExtras *cyc_host_extras(void)
         extras.option_count = sizeof(options) / sizeof(options[0]);
         extras.option = option;
         extras.initial_fit_width = 426;
+        build_media(&extras);
         extras.menu_items = (const struct RecompRuntimeUiItem *)somari_play_menu_items(&extras.menu_item_count);
         extras.menu_callbacks = (const struct RecompRuntimeUiCallbacks *)somari_play_menu_callbacks();
     }
