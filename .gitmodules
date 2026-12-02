@@ -1,6 +1,6 @@
 [submodule "nesrecomp"]
 	path = nesrecomp
-	url = https://github.com/mstan/nesrecomp.git
+	url = https://github.com/ooooorion/nesrecomp.git
 [submodule "recomp-ui"]
 	path = recomp-ui
 	url = https://github.com/mstan/recomp-ui.git
