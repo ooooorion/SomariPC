@@ -444,8 +444,7 @@ void somari_play_power_on(void)
         if (s_images[i].prg_hash == hash) { s_image_current = i; break; }
     s_reskin = s_image_current;
     s_reskin_named = false;
-    s_pending_reskin = -1;
-    s_reskin_delay = 0;
+    /* A reskin queued from the command line must survive this power-on too. */
 }
 
 void somari_play_frame(void)
