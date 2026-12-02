@@ -197,6 +197,18 @@ static void game_event(void *ctx, const void *event, int player)
 static bool reskin_option(const char *value)
 {
     if (!value || !*value) return false;
+    if (strncmp(value, "cycle", 5) == 0) {   /* "cycle[@FRAME]": what Tab does */
+        long after = 0;
+        if (value[5] == '@') {
+            char *dend = NULL;
+            after = strtol(value + 6, &dend, 0);
+            if (dend == value + 6 || *dend || after < 0) return false;
+        } else if (value[5]) {
+            return false;
+        }
+        somari_play_reskin_cycle_after((int)after);
+        return true;
+    }
     char *end = NULL;
     long n = strtol(value, &end, 0);
     if (end == value || n < 0 || n > 0xFF) return false;
@@ -249,7 +261,7 @@ static const CycHostOption options[] = {
     { "--warp", true, "ENTRY  start at select-screen entry 0-17 (zone*3+stage, 15 final, 16 special)" },
     { "--sound-test", true, "TRACK  restart, open the sound test and play 0x00-0x2D" },
     { "--cart", true, "INDEX  boot another image from ROMs/ as if it were inserted" },
-    { "--reskin", true, "INDEX[@FRAME]  put another image's CHR-ROM tiles over the running game" },
+    { "--reskin", true, "INDEX[@FRAME]  put another image's CHR-ROM tiles over the running game; cycle[@FRAME] is one Tab" },
     { "--title-menu", true, "on|off  Start on a still screen opens the port's menu (default on)" },
     { "--level-select", false, "restart and open the cartridge's own level select screen" },
 };

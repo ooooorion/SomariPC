@@ -64,6 +64,10 @@ void somari_play_reskin_after(unsigned index, int delay);
 /* Tab: the next image of the running one's shape, wrapping back to its own. */
 void somari_play_reskin_cycle(void);
 
+/* The same cycle, scheduled for after `delay` frames of play (QA: the key
+ * press itself cannot be driven from a headless run). */
+void somari_play_reskin_cycle_after(int delay);
+
 /* Name of the donor whose tiles are showing, or "" for the cartridge's own. */
 const char *somari_play_reskin_name(void);
 

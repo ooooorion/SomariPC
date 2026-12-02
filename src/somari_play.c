@@ -121,6 +121,8 @@ static int s_pending_image = -1;   /* queued swap, taken at the next frame */
  * tiles). */
 static int s_pending_reskin = -1;  /* queued tile swap, taken at the next frame */
 static int s_reskin_delay;         /* frames to leave the machine alone first */
+static int s_cycle_in[8];          /* QA: Tab-equivalent cycles, after N frames */
+static unsigned s_cycle_len;
 static unsigned s_reskin = 0;      /* image whose tiles are showing (0 = base) */
 static bool s_reskin_named;        /* s_reskin is a donor, not the base image */
 
@@ -238,9 +240,21 @@ const char *somari_play_image_name(unsigned index)
     return index < s_image_count ? s_images[index].name : "";
 }
 
+/* Which inserted image the machine is running, derived from the payload's hash
+ * every time it is asked for: power_on can run before the host has loaded the
+ * image, and a swap changes it, so a value cached there can be stale. */
+static unsigned current_index(void)
+{
+    scan_images();
+    uint32_t hash = cyc_prg_hash();
+    for (unsigned i = 0; i < s_image_count; i++)
+        if (s_images[i].prg_hash == hash) return i;
+    return s_image_current < s_image_count ? s_image_current : 0;
+}
+
 unsigned somari_play_current_image(void)
 {
-    return s_image_current;
+    return current_index();
 }
 
 void somari_play_queue_image(unsigned index)
@@ -278,7 +292,7 @@ static bool reskin_apply(unsigned index)
     free(image);
     if (ok) {
         s_reskin = index;
-        s_reskin_named = index != s_image_current;
+        s_reskin_named = index != current_index();
 #ifdef CYC_WITH_RECOMP_UI
         cyc_ui_set_toast("Reskin", s_images[index].name);
 #endif
@@ -294,6 +308,12 @@ void somari_play_reskin(unsigned index)
     s_pending_reskin = (int)index;
 }
 
+void somari_play_reskin_cycle_after(int delay)
+{
+    if (s_cycle_len < (unsigned)(sizeof s_cycle_in / sizeof s_cycle_in[0]))
+        s_cycle_in[s_cycle_len++] = delay > 0 ? delay : 0;
+}
+
 void somari_play_reskin_after(unsigned index, int delay)
 {
     s_pending_reskin = (int)index;
@@ -306,15 +326,20 @@ void somari_play_reskin_cycle(void)
 {
     scan_images();
     if (somari_play_warping()) return;
-    uint32_t want = s_image_current < s_image_count ? s_images[s_image_current].chr_len : 0;
+    s_image_current = current_index();
+    if (s_image_count == 0) return;
+    uint32_t want = s_images[s_image_current].chr_len;
     if (want == 0) return;
+    if (s_reskin >= s_image_count) s_reskin = s_image_current;
+    /* One lap of the ring, from the tiles that are showing: the cartridge's own
+     * set comes last, so Tab always lands on a donor before wrapping back. */
     for (unsigned step = 1; step <= s_image_count; step++) {
         unsigned index = (s_reskin + step) % s_image_count;
-        if (index == s_image_current) {              /* the cartridge's own tiles */
-            s_pending_reskin = (int)index;
+        if (index == s_reskin) break;
+        if (index == s_image_current) {
+            s_pending_reskin = (int)index;   /* the cartridge's own tiles */
             return;
         }
-        if (index == s_reskin) continue;
         if (s_images[index].chr_len == want) {
             s_pending_reskin = (int)index;
             return;
@@ -438,10 +463,7 @@ void somari_play_power_on(void)
     scan_images();
     /* The host has just loaded an image: find it so the menu shows which
      * cartridge is in the machine. */
-    uint32_t hash = cyc_prg_hash();
-    s_image_current = 0;
-    for (unsigned i = 0; i < s_image_count; i++)
-        if (s_images[i].prg_hash == hash) { s_image_current = i; break; }
+    s_image_current = current_index();
     s_reskin = s_image_current;
     s_reskin_named = false;
     /* A reskin queued from the command line must survive this power-on too. */
@@ -453,6 +475,15 @@ void somari_play_frame(void)
         unsigned index = (unsigned)s_pending_image;
         s_pending_image = -1;
         somari_play_switch_image(index);
+    }
+    if (s_cycle_len > 0) {
+        unsigned keep = 0, fire = 0;
+        for (unsigned i = 0; i < s_cycle_len; i++) {
+            if (s_cycle_in[i] > 0) s_cycle_in[keep++] = --s_cycle_in[i];
+            else fire++;
+        }
+        s_cycle_len = keep;
+        for (unsigned i = 0; i < fire; i++) somari_play_reskin_cycle();
     }
     if (s_pending_reskin >= 0) {
         if (s_reskin_delay > 0) {
