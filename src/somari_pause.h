@@ -7,9 +7,10 @@
  * navigation to it, and keeps presenting the frozen picture behind it
  * (cyc_host_extras.h ui_is_open / ui_render).
  *
- * The overlay only answers Start while the game is showing a still screen -
- * its title screen, or the cartridge's own select screen. Gameplay scrolls
- * every frame, so a level never loses a Start press to it.
+ * The overlay only answers Start on the cartridge's title screen. It takes no
+ * Start press anywhere else - not in a level (even one that is standing still),
+ * not on the boot logo, not on the cartridge's own select screen - so the game
+ * always gets its own Start.
  */
 #pragma once
 

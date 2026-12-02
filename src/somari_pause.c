@@ -5,14 +5,17 @@
  * with a small choice: start playing, or jump to the level select. Sonic 3's
  * title screen works the same way, so this is where the port puts it too.
  *
- * Two facts make it safe. The host can pause the machine for a game-owned
- * overlay (cyc_host_extras.h ui_is_open), and a running level scrolls the
- * picture every frame while the title and select screens hold it still - so
- * "has the picture scrolled recently?" is enough to know that Start belongs to
- * the game rather than to this menu. Nothing here decides for the game: a
- * Start press on a still screen is taken (and the menu's own Start-Game action
- * feeds it back), and any press while a level scrolls is passed through
- * untouched.
+ * It answers Start on the title screen and nowhere else. The still picture
+ * test alone was not enough for that: a level whose camera is not moving, the
+ * boot logo and the cartridge's own select screen all hold still too, and a
+ * Start taken there stops the game from doing what it should. The screen the
+ * engine is on is readable from zero page instead - $0007 is left at zero by
+ * the title screen and is written with a running value on every other one (the
+ * boot logo and the level intro included), so "$0007 stayed zero for a while"
+ * is what arms the menu. The still test is kept on top of it as a second lock.
+ * Nothing here decides for the game: a Start press on the armed title screen is
+ * taken (and the menu's own Start-Game action feeds it back), and any press
+ * anywhere else is passed through untouched.
  */
 #include "somari_pause.h"
 
@@ -20,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cyc_mod.h"
 #include "cyc_render.h"
 #include "somari_play.h"
 
@@ -35,6 +39,13 @@
 #define INJECT_FRAMES 6
 #define REOPEN_COOLDOWN 20
 
+/* Zero page byte the engine leaves at zero on the title screen only, and how
+ * many frames it must stay there: everywhere else it carries a value that moves
+ * every frame, so a short run of zeros cannot happen outside the title. */
+#define TITLE_ADDR 0x0007
+#define TITLE_VALUE 0x00u
+#define TITLE_FRAMES 10
+
 /* Three scanlines across the picture: a level moves all of them, a menu none. */
 #define SAMPLE_ROWS 3
 
@@ -47,7 +58,9 @@ static bool s_enabled = false;
 #endif
 static bool s_open;
 static bool s_still_screen;
+static bool s_title_screen;
 static int s_still;
+static int s_title_run;
 static int s_move_run;
 static int s_sample[SAMPLE_ROWS][2];
 static bool s_have_sample;
@@ -75,7 +88,9 @@ void somari_pause_power_on(void)
 {
     s_open = false;
     s_still_screen = false;
+    s_title_screen = false;
     s_still = 0;
+    s_title_run = 0;
     s_move_run = 0;
     s_have_sample = false;
     s_prev_pad = 0;
@@ -99,13 +114,21 @@ void somari_pause_frame(void)
     else if (!moved && s_still < 10000) s_still++;
     s_still_screen = s_still >= STILL_FRAMES;
 
+    if (cyc_mod_peek(TITLE_ADDR) == TITLE_VALUE) {
+        if (s_title_run < TITLE_FRAMES) s_title_run++;
+    } else {
+        s_title_run = 0;
+    }
+    s_title_screen = s_title_run >= TITLE_FRAMES;
+
     if (s_inject > 0) s_inject--;
     if (s_cooldown > 0) s_cooldown--;
 
     if (getenv("SOMARI_DEBUG_TITLE") && (++s_log >= 30)) {
         s_log = 0;
-        fprintf(stderr, "[pause] still=%d still_screen=%d scroll=%d,%d open=%d\n", s_still, s_still_screen,
-                s_sample[1][0], s_sample[1][1], s_open);
+        fprintf(stderr, "[pause] still=%d still_screen=%d title=%d tag=%02X scroll=%d,%d open=%d\n", s_still,
+                s_still_screen, s_title_screen, (unsigned)cyc_mod_peek(TITLE_ADDR), s_sample[1][0],
+                s_sample[1][1], s_open);
     }
 }
 
@@ -148,7 +171,7 @@ void somari_pause_input(uint8_t buttons[2])
         buttons[0] = (uint8_t)((buttons[0] & ~PAD_START) | PAD_START);
         return;
     }
-    if (s_cooldown > 0 || !s_still_screen) return;
+    if (s_cooldown > 0 || !s_title_screen || !s_still_screen) return;
     if (somari_play_warping()) return;
     if (!(pressed & PAD_START)) return;
 
@@ -156,5 +179,5 @@ void somari_pause_input(uint8_t buttons[2])
     /* The game must not act on this press as well. */
     buttons[0] = (uint8_t)(buttons[0] & ~PAD_START);
     if (getenv("SOMARI_DEBUG_TITLE"))
-        fprintf(stderr, "[pause] title menu opened (still=%d)\n", s_still);
+        fprintf(stderr, "[pause] title menu opened (still=%d title=%d)\n", s_still, s_title_run);
 }

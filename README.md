@@ -85,8 +85,8 @@ no rebuild. `--cart N` does the same from the command line.
 **Title-screen menu**
 
 Sonic 3 answers Start on its title screen with a menu; this port does the same.
-Press Start while the picture is still — the title screen, or the cartridge's
-select screen — and a small overlay appears over the frozen picture:
+Press Start on the cartridge's title screen and a small overlay appears over
+the frozen picture:
 
 | Button | What it does |
 | --- | --- |
@@ -96,8 +96,18 @@ select screen — and a small overlay appears over the frozen picture:
 Arrows / D-pad move between the buttons, Enter or A chooses, Esc or B closes the
 menu. The overlay is a game-owned ImGui overlay: the host pauses the machine
 while it is open and routes keyboard and gamepad navigation to it, so nothing
-about it touches the emulated program. A running level scrolls the picture
-every frame, so the menu never takes a Start press away from gameplay.
+about it touches the emulated program.
+
+It answers Start on the title screen and nowhere else. A still picture alone was
+not enough to tell the screens apart: a level whose camera is not moving, the
+boot logo, the level intro and the cartridge's own select screen all hold still
+too, and a Start taken there stopped the game from doing what it should. Zero
+page tells them apart instead — `$0007` stays `00` on the title screen and
+carries a value that changes every frame everywhere else (`08` on the level
+intro, `0B`-`6F` in play, the same on the boot logo and the select screen) — so
+the menu arms only after ten frames of `$0007 == 0`, with the still test kept as
+a second lock. In a level, on a cutscene, on the boot logo and on the select
+screen the press goes to the game untouched.
 
 `--title-menu off` gives Start back to the game for scripted routes (headless
 builds default to off, since they cannot show the overlay).
@@ -262,9 +272,12 @@ Measured on the Windows x64 Release build in this workspace:
   the same run produced a corrupted picture, which is what the squash fixed.
 - Title menu: the windowed build took the Start press on the title screen, the
   machine paused, and the overlay rendered for ten seconds without an ImGui
-  assertion (`SOMARI_DEBUG_TITLE=1` logs `title menu opened`). The still-screen
-  test was checked frame by frame: the title holds the picture (still count
-  climbing) while a level's camera moves.
+  assertion (`SOMARI_DEBUG_TITLE=1` logs `title menu opened`).
+- Title only: `$0007` reads `00` at six points across a 2000-frame title run and
+  `08`/`0B`/`34`/`43`/`6F` for the level intro, the select screen and gameplay
+  (including a level standing still), `07`-`56` on the boot logo — so Start was
+  routed to the game on all of those and the menu stayed shut, while the same
+  press on the title opened it.
 
 Not verified here: interactive play with a real keyboard/gamepad and window, a
 full playthrough of every zone, and the appearance of the runtime menu or the
