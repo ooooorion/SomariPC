@@ -106,10 +106,15 @@ Art only lines up where the two hacks put the same pictures in the same bank,
 because each one assigns its graphics differently: a stage looks close to
 right, while the title logo comes out scrambled. `--reskin INDEX[@FRAME]` does
 the same from the command line (`--reskin 2@1000` swaps once a level is
-running) and `SOMARI_DEBUG_WARP=1` logs each swap. The launcher's picker belongs
-to the pinned recomp-ui submodule and takes one image; the extra cartridges are
-inserted by being in `ROMs/`. Tab is also the runner's hold-to-fast-forward
-key, so a held Tab speeds the machine up while it swaps.
+running) and `SOMARI_DEBUG_WARP=1` logs each swap.
+
+Every image found in `ROMs/` is also inserted into the launcher: each one gets
+its own slot, labelled with the cartridge's file name, and the slot you pick is
+the cartridge that boots. A slot picked that way is not the compiled program, so
+it runs on the framework's interpreter, exactly as a mid-run swap does; a file
+browsed to from outside the list is still refused. Tab's walk starts from the
+cartridge that booted, whichever way it was chosen. Tab is also the runner's
+hold-to-fast-forward key, so a held Tab speeds the machine up while it swaps.
 
 **Title-screen menu**
 
