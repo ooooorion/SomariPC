@@ -82,6 +82,35 @@ no rebuild. `--cart N` does the same from the command line.
 - A swap is a power-on, so unsaved progress in the previous cartridge is
   dropped, exactly as pulling the cartridge would.
 
+**Live reskin (Tab)**
+
+Every other image in `ROMs/` of the same shape is also inserted as a tile
+donor, and **Tab** puts the next donor's CHR-ROM over the game that is running:
+
+| Tab order (Somari booted) | CHR-ROM |
+| --- | --- |
+| the cartridge's own tiles | Somari |
+| next | Sonic The Hedgehog |
+| next | Chaosu Hanma - The Hummer |
+| next | back to Somari |
+
+Tiles live in CHR-ROM and everything else in PRG, so only the tile data is
+replaced, in place: the program, its RAM, the mapper's bank registers and the
+timing are untouched, and the PPU's tile cache is reloaded so the next frame
+draws with the new set. The machine keeps running - the level you are in keeps
+playing, reskinned. A donor has to carry exactly the CHR-ROM the running image
+does (all these dumps are 256K program + 256K tiles on MMC3); anything else is
+refused and the picture stays as it was.
+
+Art only lines up where the two hacks put the same pictures in the same bank,
+because each one assigns its graphics differently: a stage looks close to
+right, while the title logo comes out scrambled. `--reskin INDEX[@FRAME]` does
+the same from the command line (`--reskin 2@1000` swaps once a level is
+running) and `SOMARI_DEBUG_WARP=1` logs each swap. The launcher's picker belongs
+to the pinned recomp-ui submodule and takes one image; the extra cartridges are
+inserted by being in `ROMs/`. Tab is also the runner's hold-to-fast-forward
+key, so a held Tab speeds the machine up while it swaps.
+
 **Title-screen menu**
 
 Sonic 3 answers Start on its title screen with a menu; this port does the same.
@@ -261,6 +290,10 @@ Measured on the Windows x64 Release build in this workspace:
 - Cartridge swap: `--cart` boots Sonic The Hedgehog and The Hummer from the
   same executable (headless screenshots of each title/stage); swapped images
   run on the cycle interpreter, as the framework does for a foreign image.
+- Live reskin: `--reskin 0@1000` and `--reskin 2@1000` replace the tile set of
+  a running Green Hill with The Hummer's and Sonic The Hedgehog's (both
+  report `applied (same shape)`, the machine stays `mode=native`, and the
+  title-screen comparison changes 75-80% of the picture's pixels).
 - Level select browsing: `--level-select` lands on the cartridge's own select
   screen with no stage started, so the player picks there.
 - Warp timing: with the sequence at 170 + 78 + 140 frames, `--warp 12` reaches

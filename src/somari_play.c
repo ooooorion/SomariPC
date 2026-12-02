@@ -102,6 +102,7 @@ typedef struct {
     char path[1024];
     char name[128];
     uint32_t prg_hash;
+    uint32_t chr_len;   /* CHR-ROM bytes; a reskin donor needs the running one's */
 } PlayImage;
 
 static PlayImage s_images[SOMARI_PLAY_MAX_IMAGES];
@@ -109,6 +110,19 @@ static unsigned s_image_count;
 static unsigned s_image_current;
 static bool s_images_scanned;
 static int s_pending_image = -1;   /* queued swap, taken at the next frame */
+
+/* ---- live reskin -------------------------------------------------------
+ * The engine keeps its tiles in CHR-ROM and everything else in PRG, so another
+ * cartridge's tile set can be dropped in over the running game: the tile data
+ * is replaced in place and the PPU's tile cache reloaded, and the program, its
+ * RAM and the mapper's bank registers are untouched. That only makes sense
+ * between images of the same shape, so a donor has to carry exactly the CHR-ROM
+ * the running image does (all the Hummer Team dumps here are 256K page/256K
+ * tiles). */
+static int s_pending_reskin = -1;  /* queued tile swap, taken at the next frame */
+static int s_reskin_delay;         /* frames to leave the machine alone first */
+static unsigned s_reskin = 0;      /* image whose tiles are showing (0 = base) */
+static bool s_reskin_named;        /* s_reskin is a donor, not the base image */
 
 /* 2166136261 * 16777619 in the same order hw_machine.c's cyc_prg_hash uses. */
 static uint32_t fnv1a_prg(const uint8_t *data, size_t len)
@@ -119,7 +133,7 @@ static uint32_t fnv1a_prg(const uint8_t *data, size_t len)
 }
 
 static bool read_image(const char *path, uint8_t **out, size_t *out_size, uint32_t *prg_hash,
-                       unsigned *mapper)
+                       unsigned *mapper, uint32_t *chr_len)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -137,6 +151,7 @@ static bool read_image(const char *path, uint8_t **out, size_t *out_size, uint32
     if (prg_len == 0 || 16 + prg_len > (size_t)size) { free(buf); return false; }
     if (prg_hash) *prg_hash = fnv1a_prg(buf + 16, prg_len);
     if (mapper) *mapper = (unsigned)((buf[7] & 0xF0) | (buf[6] >> 4));
+    if (chr_len) *chr_len = (uint32_t)buf[5] * 8192u;
     *out = buf;
     *out_size = (size_t)size;
     return true;
@@ -148,8 +163,9 @@ static void add_image(const char *path)
     uint8_t *buf = NULL;
     size_t size = 0;
     uint32_t hash = 0;
+    uint32_t chr_len = 0;
     unsigned mapper = 0;
-    if (!read_image(path, &buf, &size, &hash, &mapper)) return;
+    if (!read_image(path, &buf, &size, &hash, &mapper, &chr_len)) return;
     free(buf);
     /* The 卡聖 dumps name their MMC3 clone in the header (mapper 121/187) and
      * their board is not the one the payload programs, so the machine cannot
@@ -166,6 +182,7 @@ static void add_image(const char *path)
     char *dot = strrchr(img->name, '.');
     if (dot && dot != img->name) *dot = 0;
     img->prg_hash = hash;
+    img->chr_len = chr_len;
 }
 
 #if defined(_WIN32)
@@ -231,13 +248,92 @@ void somari_play_queue_image(unsigned index)
     s_pending_image = (int)index;
 }
 
+/* ---- live reskin ------------------------------------------------------- */
+
+static bool debug_warp(void);
+
+/* Replace the running cartridge's CHR-ROM with `index`'s, keeping PRG, RAM,
+ * mapper banks and timing. False when the donor is a different shape, which is
+ * the only thing that can go wrong: the payload the machine accepts is
+ * geometry-checked, so a mismatch leaves the picture as it was. */
+static bool reskin_apply(unsigned index)
+{
+    scan_images();
+    if (index >= s_image_count) return false;
+    size_t need = cyc_mod_copy_cart_payload(NULL, 0);
+    if (need == 0) return false;
+    uint8_t *image = NULL;
+    size_t image_size = 0;
+    if (!read_image(s_images[index].path, &image, &image_size, NULL, NULL, NULL)) return false;
+    size_t prg = (size_t)image[4] * 16384u;
+    size_t chr = (size_t)image[5] * 8192u;
+    bool fits = chr > 0 && 16 + prg + chr <= image_size && need == prg + chr;
+    uint8_t *payload = fits ? (uint8_t *)malloc(need) : NULL;
+    bool ok = false;
+    if (payload && cyc_mod_copy_cart_payload(payload, need) == need) {
+        memcpy(payload + prg, image + 16 + prg, chr);
+        ok = cyc_mod_apply_cart_payload(payload, need);
+    }
+    free(payload);
+    free(image);
+    if (ok) {
+        s_reskin = index;
+        s_reskin_named = index != s_image_current;
+#ifdef CYC_WITH_RECOMP_UI
+        cyc_ui_set_toast("Reskin", s_images[index].name);
+#endif
+    }
+    if (debug_warp())
+        fprintf(stderr, "[reskin] %s -> %s (%s)\n", s_images[index].name, ok ? "applied" : "refused",
+                fits ? "same shape" : "different CHR size");
+    return ok;
+}
+
+void somari_play_reskin(unsigned index)
+{
+    s_pending_reskin = (int)index;
+}
+
+void somari_play_reskin_after(unsigned index, int delay)
+{
+    s_pending_reskin = (int)index;
+    s_reskin_delay = delay > 0 ? delay : 0;
+}
+
+/* The next image of the running one's shape, wrapping back to the cartridge's
+ * own tiles: Tab walks through every cartridge inserted as a donor. */
+void somari_play_reskin_cycle(void)
+{
+    scan_images();
+    if (somari_play_warping()) return;
+    uint32_t want = s_image_current < s_image_count ? s_images[s_image_current].chr_len : 0;
+    if (want == 0) return;
+    for (unsigned step = 1; step <= s_image_count; step++) {
+        unsigned index = (s_reskin + step) % s_image_count;
+        if (index == s_image_current) {              /* the cartridge's own tiles */
+            s_pending_reskin = (int)index;
+            return;
+        }
+        if (index == s_reskin) continue;
+        if (s_images[index].chr_len == want) {
+            s_pending_reskin = (int)index;
+            return;
+        }
+    }
+}
+
+const char *somari_play_reskin_name(void)
+{
+    return s_reskin_named && s_reskin < s_image_count ? s_images[s_reskin].name : "";
+}
+
 bool somari_play_switch_image(unsigned index)
 {
     scan_images();
     if (index >= s_image_count || index == s_image_current) return false;
     uint8_t *buf = NULL;
     size_t size = 0;
-    if (!read_image(s_images[index].path, &buf, &size, NULL, NULL)) return false;
+    if (!read_image(s_images[index].path, &buf, &size, NULL, NULL, NULL)) return false;
     bool ok = cyc_load_ines(buf, size);
     free(buf);
     if (!ok) return false;
@@ -249,6 +345,10 @@ bool somari_play_switch_image(unsigned index)
     cyc_run_power_on();
     cyc_run_native = cyc_prg_hash() == cyc_native_prg_hash;
     s_image_current = index;
+    /* Different tiles belong to a different image: start the new one whole. */
+    s_reskin = index;
+    s_reskin_named = false;
+    s_pending_reskin = -1;
 #ifdef CYC_WITH_RECOMP_UI
     cyc_ui_set_toast("Cartridge", s_images[index].name);
 #endif
@@ -342,6 +442,10 @@ void somari_play_power_on(void)
     s_image_current = 0;
     for (unsigned i = 0; i < s_image_count; i++)
         if (s_images[i].prg_hash == hash) { s_image_current = i; break; }
+    s_reskin = s_image_current;
+    s_reskin_named = false;
+    s_pending_reskin = -1;
+    s_reskin_delay = 0;
 }
 
 void somari_play_frame(void)
@@ -350,6 +454,21 @@ void somari_play_frame(void)
         unsigned index = (unsigned)s_pending_image;
         s_pending_image = -1;
         somari_play_switch_image(index);
+    }
+    if (s_pending_reskin >= 0) {
+        if (s_reskin_delay > 0) {
+            s_reskin_delay--;
+        } else {
+            unsigned index = (unsigned)s_pending_reskin;
+            s_pending_reskin = -1;
+            if (index == s_image_current) {
+                /* Back to the cartridge's own tiles. */
+                reskin_apply(index);
+                s_reskin_named = false;
+            } else {
+                reskin_apply(index);
+            }
+        }
     }
     if (s_warp.state == WARP_IDLE || s_warp.state == WARP_DONE) return;
     if (s_warp_delay > 0) {

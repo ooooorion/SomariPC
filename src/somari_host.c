@@ -16,6 +16,10 @@
 
 #include "cyc_render.h"
 #include "cyc_video.h"
+
+#ifdef CYC_WITH_RECOMP_UI
+#include <SDL.h>
+#endif
 #include "somari_pause.h"
 #include "somari_play.h"
 #include "somari_wide.h"
@@ -166,6 +170,48 @@ static bool warp_option(const char *value, bool sound)
     return true;
 }
 
+/* The window hands the game its SDL events (cyc_host_extras.h event); Tab
+ * swaps the tiles. The runtime menu and the port's own overlay never forward
+ * events here, so Tab belongs to the game while it is playing. */
+#ifdef CYC_WITH_RECOMP_UI
+static void game_event(void *ctx, const void *event, int player)
+{
+    (void)ctx;
+    (void)player;
+    const SDL_Event *ev = (const SDL_Event *)event;
+    if (!ev) return;
+    static bool logged;
+    if (!logged && getenv("SOMARI_DEBUG_WARP")) {
+        logged = true;
+        fprintf(stderr, "[reskin] the host forwards window events (first type=%u)\n", (unsigned)ev->type);
+    }
+    if (ev->type != SDL_KEYDOWN || ev->key.repeat) return;
+    if (ev->key.keysym.scancode != SDL_SCANCODE_TAB) return;
+    if (ev->key.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) return;
+    somari_play_reskin_cycle();
+}
+#endif
+
+/* --reskin INDEX[@FRAME]: swap in another image's CHR-ROM, at boot or after
+ * that many frames of play. */
+static bool reskin_option(const char *value)
+{
+    if (!value || !*value) return false;
+    char *end = NULL;
+    long n = strtol(value, &end, 0);
+    if (end == value || n < 0 || n > 0xFF) return false;
+    long delay = 0;
+    if (*end == '@') {
+        char *dend = NULL;
+        delay = strtol(end + 1, &dend, 0);
+        if (dend == end + 1 || *dend || delay < 0) return false;
+    } else if (*end) {
+        return false;
+    }
+    somari_play_reskin_after((unsigned)n, (int)delay);
+    return true;
+}
+
 static bool option(void *ctx, const char *name, const char *value)
 {
     (void)ctx;
@@ -187,6 +233,7 @@ static bool option(void *ctx, const char *name, const char *value)
     }
     if (strcmp(name, "--warp") == 0) return warp_option(value, false);
     if (strcmp(name, "--sound-test") == 0) return warp_option(value, true);
+    if (strcmp(name, "--reskin") == 0) return reskin_option(value);
     if (strcmp(name, "--cart") == 0) {
         char *end = NULL;
         long n = value ? strtol(value, &end, 0) : -1;
@@ -202,6 +249,7 @@ static const CycHostOption options[] = {
     { "--warp", true, "ENTRY  start at select-screen entry 0-17 (zone*3+stage, 15 final, 16 special)" },
     { "--sound-test", true, "TRACK  restart, open the sound test and play 0x00-0x2D" },
     { "--cart", true, "INDEX  boot another image from ROMs/ as if it were inserted" },
+    { "--reskin", true, "INDEX[@FRAME]  put another image's CHR-ROM tiles over the running game" },
     { "--title-menu", true, "on|off  Start on a still screen opens the port's menu (default on)" },
     { "--level-select", false, "restart and open the cartridge's own level select screen" },
 };
@@ -225,6 +273,7 @@ const CycHostExtras *cyc_host_extras(void)
          * and hands its keyboard/gamepad navigation to ImGui. */
         extras.ui_is_open = pause_open;
         extras.ui_render = pause_render;
+        extras.event = game_event;
 #endif
         extras.options = options;
         extras.option_count = sizeof(options) / sizeof(options[0]);

@@ -54,6 +54,19 @@ void somari_play_open_select(void);
  * from a machine that is deep in a running frame). */
 void somari_play_warp_after(int delay);
 
+/* Live reskin: put another image's CHR-ROM tiles over the running game, which
+ * keeps its program, RAM and mapper banks. `index` is into the images found in
+ * ROMs/; the image the machine booted is the cartridge's own tiles. Applied at
+ * the next frame, after `delay` frames of play when given. */
+void somari_play_reskin(unsigned index);
+void somari_play_reskin_after(unsigned index, int delay);
+
+/* Tab: the next image of the running one's shape, wrapping back to its own. */
+void somari_play_reskin_cycle(void);
+
+/* Name of the donor whose tiles are showing, or "" for the cartridge's own. */
+const char *somari_play_reskin_name(void);
+
 bool somari_play_warping(void);
 
 /* Images in ROMs/ this executable may boot. Every Hummer Team re-skin of the
